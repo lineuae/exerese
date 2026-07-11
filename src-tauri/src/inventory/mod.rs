@@ -98,6 +98,10 @@ mod tests {
         let programs = &inventory.programs;
         assert!(!programs.is_empty());
 
+        let json = serde_json::to_string(&inventory).expect("sérialisation IPC");
+        assert!(json.contains("\"installDirSource\""));
+        assert!(json.contains("\"sizeBytes\""));
+
         let of_origin = |o: Origin| programs.iter().filter(|p| p.origin == o).count();
         let registry: Vec<_> = programs.iter().filter(|p| p.origin != Origin::Store).collect();
         let source_count = |s: LocationSource| {

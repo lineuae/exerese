@@ -33,7 +33,7 @@ uniquement. UI en français.
 pièges du domaine (à relire avant d'écrire le scanner). Ce fichier-ci décrit
 comment travailler ; TODO.md décrit quoi faire et où on en est.
 
-## Arborescence (squelette phase 0)
+## Arborescence
 
 ```
 exerese/
@@ -44,15 +44,24 @@ exerese/
 ├── src/
 │   ├── app.css               jetons provisoires : rampe neutre, pas d'accent (phase design)
 │   ├── app.html              coquille, lang="fr", fond sombre anti-flash
-│   └── routes/               +layout (SPA) + page placeholder ; src/lib naît en phase 1
+│   ├── lib/                  types.ts (miroir du contrat IPC), api.ts (invoke), format.ts (fr)
+│   └── routes/               +page : inventaire — table triable + panneau de détail
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
 │   ├── capabilities/         minimales : core:default + dialog + opener
 │   ├── icons/                générées depuis assets/icon-source.png
-│   └── src/                  main.rs fin → exerese_lib::run() (plugins seuls pour l'instant)
+│   └── src/
+│       ├── lib.rs            plugins + enregistrement des commandes
+│       ├── commands.rs       list_programs, load_icons, open_registry_key
+│       ├── registry.rs       lecture seule du registre, vues WOW64 explicites
+│       ├── shortcuts.rs      cibles des .lnk du menu Démarrer (IShellLinkW) — resservira au scan
+│       └── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
 ```
+
+Les tests backend s'exécutent sur la machine réelle et impriment leur
+rapport : `cargo test --lib -- --nocapture` depuis src-tauri.
 
 ## Lancer le projet
 
