@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+/*
+ * Jetons provisoires (phase 0) : une rampe neutre et rien d'autre. Aucune
+ * couleur porteuse tant que l'identité n'est pas arrêtée en phase design —
+ * ne pas en introduire une « en attendant ».
+ */
+@theme {
+  --color-bg: #0f1012;
+  --color-surface: #16171a;
+  --color-raised: #1e2024;
+  --color-edge: #2a2d33;
+  --color-faint: #5d6068;
+  --color-dim: #8f939b;
+  --color-text: #e8e9ec;
+
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-bg font-sans text-text antialiased;
+  /* Chrome d'app desktop : pas de sélection de texte par défaut, les champs la réactivent. */
+  user-select: none;
+  cursor: default;
+}
+
+input,
+textarea {
+  user-select: text;
+  cursor: text;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-dim) 30%, transparent);
+}
