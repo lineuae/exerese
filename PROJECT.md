@@ -45,17 +45,24 @@ exerese/
 │   ├── app.css               jetons provisoires : rampe neutre, pas d'accent (phase design)
 │   ├── app.html              coquille, lang="fr", fond sombre anti-flash
 │   ├── lib/                  types.ts (miroir du contrat IPC), api.ts (invoke), format.ts (fr)
-│   └── routes/               +page : inventaire — table triable + panneau de détail
+│   │                         Uninstall.svelte : overlay de désinstallation (confirmer → suivre → terminé → revue)
+│   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait réservé au flux de nettoyage
+│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus)
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
 │   ├── capabilities/         minimales : core:default + dialog + opener
 │   ├── icons/                générées depuis assets/icon-source.png
 │   └── src/
 │       ├── lib.rs            plugins + enregistrement des commandes
-│       ├── commands.rs       list_programs, load_icons, open_registry_key
-│       ├── registry.rs       lecture seule du registre, vues WOW64 explicites
-│       ├── shortcuts.rs      cibles des .lnk du menu Démarrer (IShellLinkW) — resservira au scan
-│       └── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
+│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, list_operations, open_recycle_bin
+│       ├── appdata.rs        disposition %APPDATA%\exerese\ (dir/local_now/slug) : snapshots, reports, operations
+│       ├── registry.rs       lecture seule du registre, vues WOW64 explicites, énumération clés + valeurs, split_display (HKEY_…\… → ruche + sous-chemin, partagé)
+│       ├── shortcuts.rs      cibles des .lnk (IShellLinkW) : start_menu_shortcuts (résolution) + all_shortcuts (instantané/scan)
+│       ├── process.rs        processus tournant depuis un dossier (Toolhelp + QueryFullProcessImageNameW, approche winglass) + fermeture propre/forcée — nourrit la revue phase 4
+│       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
+│       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
+│       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry (finders par zone), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
+│       └── remove/            retrait réversible (phase 5) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), restore_point (SRSetRestorePoint), journal (manifeste+.reg), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history)
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
 ```
@@ -80,9 +87,11 @@ npm run tauri build        # → src-tauri/target/release/ + bundle/nsis/
   autonome passe devant rustup. Correctif immédiat :
   `$env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path`.
 - Node 20+, VS Build Tools (workload VC++), WebView2 (préinstallé Win11).
-- **Élévation UAC à trancher en phase 2** : HKLM et Program Files exigent
-  admin. Piste : relance élevée à la demande plutôt que requireAdministrator
-  permanent. Les apps Store se gèrent mal élevé — à vérifier à l'inventaire.
+- **Élévation UAC (tranchée phase 2)** : exérèse ne s'élève pas pour lancer un
+  désinstalleur — chacun s'auto-élève via son manifeste (`ShellExecuteExW`
+  « open »), msiexec via le service MSI, le Store via WinRT sans élévation. Le
+  besoin propre à exérèse (supprimer sous HKLM / Program Files) n'arrive qu'en
+  phase 5 et se fera par relance élevée à la demande, jamais en permanent.
 
 ## Le domaine — comment Windows (dés)installe
 
@@ -183,7 +192,8 @@ app.css ne contient qu'une rampe neutre et l'icône est un placeholder
   (`feat:`, `fix:`, `chore:`…).
 - Tester dans `npm run tauri dev` avant de considérer une chose finie ;
   un type-check qui passe n'est pas une preuve de fonctionnement.
-- Le moteur de scan se développe **en dry-run d'abord** : il rapporte, il ne
-  touche à rien tant que la phase 5 n'est pas là.
+- Le moteur de scan reste **pur** : il rapporte, il n'écrit rien. Le seul
+  module qui touche au disque et au registre est `remove/` (phase 5), et
+  toujours dans l'ordre sauvegarde → retrait, jamais l'inverse.
 - Cocher TODO.md au fil de l'avancement ; mettre à jour ce fichier quand
   l'architecture bouge.
