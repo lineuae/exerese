@@ -14,15 +14,44 @@ pub struct Shortcut {
     pub target: String,
 }
 
-/// Tous les .lnk du menu Démarrer (utilisateur + commun) avec leur cible
-/// résolue. Ne suit jamais les liens symboliques pendant le parcours.
+/// Les .lnk du menu Démarrer (utilisateur + commun) avec leur cible résolue —
+/// index de résolution du dossier d'installation à l'inventaire.
 pub fn start_menu_shortcuts() -> Vec<Shortcut> {
-    let mut lnk_files = Vec::new();
+    collect(&start_menu_roots())
+}
+
+/// Menu Démarrer, Bureau (utilisateur + public) et SendTo : toutes les zones
+/// de raccourcis que l'instantané et le scan couvrent.
+pub fn all_shortcuts() -> Vec<Shortcut> {
+    let mut roots = start_menu_roots();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        roots.push(Path::new(&profile).join("Desktop"));
+    }
+    if let Ok(public) = std::env::var("PUBLIC") {
+        roots.push(Path::new(&public).join("Desktop"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(Path::new(&appdata).join(r"Microsoft\Windows\SendTo"));
+    }
+    collect(&roots)
+}
+
+fn start_menu_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     for base in ["APPDATA", "ProgramData"] {
         if let Ok(root) = std::env::var(base) {
-            let dir = Path::new(&root).join(r"Microsoft\Windows\Start Menu\Programs");
-            walk(&dir, 0, &mut lnk_files);
+            roots.push(Path::new(&root).join(r"Microsoft\Windows\Start Menu\Programs"));
         }
+    }
+    roots
+}
+
+/// Résout les cibles de tous les .lnk sous les racines données. Ne suit jamais
+/// les liens symboliques pendant le parcours.
+fn collect(roots: &[PathBuf]) -> Vec<Shortcut> {
+    let mut lnk_files = Vec::new();
+    for dir in roots {
+        walk(dir, 0, &mut lnk_files);
     }
 
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { listPrograms, loadIcons, openRegistryKey } from "$lib/api";
+  import { listPrograms, loadIcons, openRegistryKey, scanInstalled, scanSnapshot } from "$lib/api";
   import { fold, formatBytes, formatDate } from "$lib/format";
-  import type { LocationSource, Program } from "$lib/types";
+  import type { LocationSource, Program, ScanReport, UninstallSnapshot } from "$lib/types";
+  import Review from "$lib/Review.svelte";
+  import Uninstall from "$lib/Uninstall.svelte";
 
   let programs = $state<Program[]>([]);
   let warnings = $state<string[]>([]);
@@ -17,6 +19,9 @@
   let sortKey = $state<SortKey>("name");
   let sortAsc = $state(true);
   let selectedId = $state<string | null>(null);
+  let removing = $state<Program | null>(null);
+  let review = $state<{ report: ScanReport; preview: boolean } | null>(null);
+  let scanning = $state<string | null>(null);
   let notice = $state("");
 
   const collator = new Intl.Collator("fr", { sensitivity: "base" });
@@ -129,6 +134,28 @@
     }
   }
 
+  async function runPreview(program: Program) {
+    scanning = program.name;
+    try {
+      review = { report: await scanInstalled(program), preview: true };
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      scanning = null;
+    }
+  }
+
+  async function runCleanup(snapshot: UninstallSnapshot) {
+    scanning = snapshot.name;
+    try {
+      review = { report: await scanSnapshot(snapshot), preview: false };
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      scanning = null;
+    }
+  }
+
   let noticeTimer: ReturnType<typeof setTimeout>;
   function flash(message: string) {
     notice = message;
@@ -143,6 +170,7 @@
 
 <svelte:window
   onkeydown={(e) => {
+    if (removing || review || scanning) return;
     if (e.key === "Escape") selectedId = null;
   }}
 />
@@ -332,7 +360,39 @@
           </button>
         </div>
 
-        <dl class="mt-5 space-y-3.5 text-[13px]">
+        <div class="mt-5 space-y-2">
+          {#if selected.orphan}
+            <button
+              disabled
+              class="w-full rounded-md border border-edge px-3 py-2 text-[13px] text-faint"
+            >
+              Désinstalleur introuvable
+            </button>
+          {:else}
+            <button
+              class="w-full rounded-md bg-text px-3 py-2 text-[13px] font-medium text-bg hover:bg-text/90"
+              onclick={() => (removing = selected)}
+            >
+              Désinstaller
+            </button>
+          {/if}
+          <button
+            class="w-full rounded-md border border-edge px-3 py-2 text-[13px] text-dim
+                   hover:bg-raised hover:text-text disabled:opacity-50"
+            onclick={() => runPreview(selected!)}
+            disabled={scanning !== null}
+          >
+            {scanning === selected.name ? "Analyse en cours…" : "Analyser les résidus"}
+          </button>
+          {#if selected.orphan}
+            <p class="text-[12px] text-faint">
+              Le retrait forcé de ce programme orphelin arrivera dans une prochaine version. En
+              attendant, l'analyse repère déjà ses fichiers et clés.
+            </p>
+          {/if}
+        </div>
+
+        <dl class="mt-6 space-y-3.5 text-[13px]">
           {#if selected.publisher !== null}
             <div>
               <dt class="text-[11px] uppercase tracking-[0.08em] text-faint">Éditeur</dt>
@@ -439,3 +499,33 @@
     {/if}
   </div>
 </div>
+
+{#if removing}
+  <Uninstall
+    program={removing}
+    onClose={(removed) => {
+      removing = null;
+      if (removed) refresh();
+    }}
+    onReview={(snapshot) => {
+      removing = null;
+      refresh();
+      runCleanup(snapshot);
+    }}
+  />
+{/if}
+
+{#if review}
+  {#key review}
+    <Review report={review.report} preview={review.preview} onClose={() => (review = null)} />
+  {/key}
+{/if}
+
+{#if scanning}
+  <div class="fixed inset-0 z-30 flex items-center justify-center bg-bg/85">
+    <div class="flex items-center gap-3 text-[13px] text-dim">
+      <span class="h-2 w-2 animate-pulse rounded-full bg-dim"></span>
+      Analyse des résidus de « {scanning} »…
+    </div>
+  </div>
+{/if}

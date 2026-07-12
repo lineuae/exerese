@@ -36,3 +36,122 @@ export interface Inventory {
   programs: Program[];
   warnings: string[];
 }
+
+export interface ShortcutFact {
+  lnk: string;
+  target: string;
+}
+
+export interface UninstallSnapshot {
+  name: string;
+  flatName: string;
+  publisher: string | null;
+  version: string | null;
+  origin: Origin;
+  scope: Scope;
+  installDir: string | null;
+  sizeBytes: number | null;
+  installedOn: string | null;
+  registryKey: string | null;
+  productCode: string | null;
+  packageFullName: string | null;
+  executables: string[];
+  shortcuts: ShortcutFact[];
+  capturedAt: string;
+}
+
+export type UninstallKind = "watch" | "completed";
+
+export interface UninstallStart {
+  kind: UninstallKind;
+  snapshot: UninstallSnapshot;
+  snapshotPath: string | null;
+  launchedCommand: string;
+}
+
+export type ResidueKind = "folder" | "file" | "shortcut" | "registryKey" | "registryValue";
+export type Category = "files" | "registry" | "startup" | "shortcuts" | "traces";
+export type Confidence = "tresSur" | "sur" | "douteux";
+
+export interface Residue {
+  kind: ResidueKind;
+  category: Category;
+  /** Chemin de fichier ou clé complète (HKEY_…\…). */
+  path: string;
+  label: string;
+  valueName: string | null;
+  confidence: Confidence;
+  score: number;
+  /** Preuves rédigées en français, à afficher telles quelles. */
+  evidence: string[];
+  /** Raison du veto quand l'item est protégé — jamais retirable. */
+  protected: string | null;
+}
+
+export interface ScanTarget {
+  name: string;
+  publisher: string | null;
+  installDir: string | null;
+  registryKey: string | null;
+}
+
+export interface ScanReport {
+  target: ScanTarget;
+  residues: Residue[];
+  scannedAt: string;
+  notes: string[];
+}
+
+export interface RemovalItem {
+  kind: ResidueKind;
+  category: Category;
+  path: string;
+  label: string;
+  valueName: string | null;
+}
+
+export interface RemovalRequest {
+  target: ScanTarget;
+  items: RemovalItem[];
+  restorePoint: boolean;
+}
+
+export type ItemState = "recycled" | "removed" | "skipped" | "refused" | "needsElevation" | "failed";
+
+/** Adjacent-tagged côté Rust : `reason` absent pour les états sans motif. */
+export interface ItemStatus {
+  state: ItemState;
+  reason?: string | null;
+}
+
+export interface ItemOutcome {
+  kind: ResidueKind;
+  category: Category;
+  path: string;
+  label: string;
+  valueName: string | null;
+  status: ItemStatus;
+  backup: string | null;
+}
+
+export interface OperationRecord {
+  id: string;
+  target: ScanTarget;
+  startedAt: string;
+  restorePoint: string;
+  items: ItemOutcome[];
+  undoneAt: string | null;
+}
+
+export interface UndoOutcome {
+  registryRestored: number;
+  registryFailed: number;
+  filesInRecycleBin: number;
+  note: string;
+}
+
+export interface RunningProcess {
+  pid: number;
+  name: string;
+  exePath: string;
+}

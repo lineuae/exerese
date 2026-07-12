@@ -2,8 +2,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, KEY_WOW64_32KEY,
-    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ,
+    KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
 pub use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -17,6 +17,20 @@ pub enum View {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Découpe un chemin d'affichage `HKEY_…\sous\clé` en sa ruche et son
+/// sous-chemin. Les résidus, l'instantané et le scan produisent tous cette forme
+/// (WOW6432Node explicite), donc ouvrir en vue 64 bits retombe sur la clé
+/// physique exacte quelle que soit l'origine.
+pub fn split_display(display: &str) -> Option<(HKEY, &str)> {
+    let (root, sub) = display.split_once('\\')?;
+    let root = match root {
+        "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
+        "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
+        _ => return None,
+    };
+    Some((root, sub))
 }
 
 pub fn expand_env(s: &str) -> String {
@@ -94,7 +108,40 @@ impl Key {
         names
     }
 
-    fn raw_value(&self, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+    pub fn value_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut index = 0u32;
+        loop {
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            let status = unsafe {
+                RegEnumValueW(
+                    self.handle,
+                    index,
+                    Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                    &mut len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status == ERROR_SUCCESS {
+                names.push(String::from_utf16_lossy(&buf[..len as usize]));
+            } else if status != ERROR_MORE_DATA {
+                break;
+            }
+            index += 1;
+        }
+        names
+    }
+
+    /// Type et octets bruts d'une valeur, tels quels — la sauvegarde .reg d'une
+    /// valeur isolée (phase 5) en a besoin pour la resérialiser fidèlement.
+    pub fn raw_value(&self, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
         let name = wide(name);
         let mut kind = REG_VALUE_TYPE::default();
         let mut size = 0u32;

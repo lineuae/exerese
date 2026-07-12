@@ -236,6 +236,7 @@ mod tests {
 
     #[test]
     fn extraction_png_reelle() {
+        let _serial = crate::testlock::serial();
         let queries = vec![
             IconQuery {
                 id: "dll".into(),

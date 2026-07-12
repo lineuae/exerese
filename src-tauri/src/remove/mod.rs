@@ -1,0 +1,490 @@
+//! La phase 5 : le retrait, réversible par construction. Un rapport revu entre
+//! (les items que l'utilisateur a cochés), une opération journalisée sort. Rien
+//! n'est supprimé définitivement : fichiers à la corbeille, clés exportées en
+//! .reg avant d'être retirées, tout consigné pour l'annulation.
+//!
+//! L'ordre est immuable : pré-vol (repasser existence + vetos sur un inventaire
+//! frais) → sauvegarde → retrait → journal. La sauvegarde précède toujours la
+//! suppression ; un item dont la sauvegarde échoue n'est jamais retiré.
+
+mod files;
+mod journal;
+mod preflight;
+mod registry;
+mod restore_point;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::scan::{Category, Guard, ResidueKind, ScanSeed};
+use preflight::Verdict;
+use restore_point::RestorePoint;
+
+/// L'identité du programme visé, telle que le rapport de scan la porte —
+/// suffisante pour rebâtir la garde du scan au pré-vol.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalTarget {
+    pub name: String,
+    pub publisher: Option<String>,
+    pub install_dir: Option<String>,
+    pub registry_key: Option<String>,
+}
+
+/// Un résidu que l'utilisateur a retenu au retrait — le sous-ensemble d'un
+/// `Residue` dont l'action a besoin.
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalItem {
+    pub kind: ResidueKind,
+    pub category: Category,
+    pub path: String,
+    pub label: String,
+    pub value_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalRequest {
+    pub target: RemovalTarget,
+    pub items: Vec<RemovalItem>,
+    #[serde(default)]
+    pub restore_point: bool,
+}
+
+/// Le sort d'un item, tel qu'il part au journal et remonte à la revue.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "state", content = "reason", rename_all = "camelCase")]
+pub enum ItemStatus {
+    /// Fichier / dossier / raccourci envoyé à la corbeille.
+    Recycled,
+    /// Clé ou valeur supprimée, après export .reg.
+    Removed,
+    /// Déjà absent au pré-vol.
+    Skipped(String),
+    /// Refusé au pré-vol par un veto.
+    Refused(String),
+    /// Droits administrateur requis (zone machine).
+    NeedsElevation,
+    /// Autre échec (fichier verrouillé…).
+    Failed(String),
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemOutcome {
+    pub kind: ResidueKind,
+    pub category: Category,
+    pub path: String,
+    pub label: String,
+    pub value_name: Option<String>,
+    pub status: ItemStatus,
+    /// Fichier .reg de sauvegarde dans le dossier d'opération (clés/valeurs).
+    pub backup: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationRecord {
+    pub id: String,
+    pub target: RemovalTarget,
+    pub started_at: String,
+    pub restore_point: String,
+    pub items: Vec<ItemOutcome>,
+    pub undone_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoOutcome {
+    pub registry_restored: usize,
+    pub registry_failed: usize,
+    pub files_in_recycle_bin: usize,
+    pub note: String,
+}
+
+/// L'échec d'une opération de bas niveau, avec le seul discriminant qui change
+/// la suite : un refus d'accès devient « droits requis », le reste un échec net.
+pub struct OpError {
+    access_denied: bool,
+    message: String,
+}
+
+impl OpError {
+    fn denied() -> OpError {
+        OpError { access_denied: true, message: "Droits administrateur requis.".into() }
+    }
+    fn other(message: String) -> OpError {
+        OpError { access_denied: false, message }
+    }
+}
+
+impl From<windows::core::Error> for OpError {
+    fn from(e: windows::core::Error) -> OpError {
+        const E_ACCESSDENIED: u32 = 0x8007_0005;
+        const E_SHARING: u32 = 0x8007_0020;
+        match e.code().0 as u32 {
+            E_ACCESSDENIED => OpError::denied(),
+            E_SHARING => OpError::other("Fichier ouvert par un programme — fermez-le puis réessayez.".into()),
+            code => OpError::other(format!("Échec ({code:#010x}).")),
+        }
+    }
+}
+
+/// Exécute le retrait d'une sélection revue, du pré-vol au journal.
+pub fn perform(req: RemovalRequest) -> Result<OperationRecord, String> {
+    let inventory = crate::inventory::collect()?;
+    let guard = Guard::new(&seed_from(&req.target), &inventory);
+
+    let (started_at, compact) = crate::appdata::local_now();
+    let id = format!("{compact}-{}", crate::appdata::slug(&req.target.name));
+    let op_dir = crate::appdata::dir("operations")?.join(&id);
+    std::fs::create_dir_all(&op_dir).map_err(|e| e.to_string())?;
+
+    let rp = if req.restore_point {
+        restore_point::begin(&format!("exérèse — {}", req.target.name))
+    } else {
+        RestorePoint::Skipped("non demandé".into())
+    };
+    let restore_note = match &rp {
+        RestorePoint::Created(_) => "créé".to_string(),
+        RestorePoint::Skipped(reason) => reason.clone(),
+    };
+
+    let recycler = files::Recycler::new();
+    let mut items: Vec<ItemOutcome> = Vec::with_capacity(req.items.len());
+    for (i, item) in req.items.iter().enumerate() {
+        let (status, backup) = match preflight::check(item, &guard) {
+            Verdict::Skip(reason) => (ItemStatus::Skipped(reason), None),
+            Verdict::Refuse(reason) => (ItemStatus::Refused(reason), None),
+            Verdict::Clear => act(item, i, &op_dir, &recycler),
+        };
+        items.push(outcome(item, status, backup));
+    }
+    let empties = sweep_empty_parents_collect(&items, &guard, &recycler);
+    items.extend(empties);
+
+    if let RestorePoint::Created(sequence) = rp {
+        restore_point::end(sequence);
+    }
+
+    let record = OperationRecord {
+        id,
+        target: req.target,
+        started_at,
+        restore_point: restore_note,
+        items,
+        undone_at: None,
+    };
+    journal::write(&op_dir, &record)?;
+    Ok(record)
+}
+
+/// Annule un nettoyage : réimport des .reg (le registre revient exactement),
+/// et — la corbeille ne se restaure pas de façon fiable par programme — un
+/// décompte honnête des fichiers à ressortir soi-même de la corbeille.
+pub fn undo(operation_id: String) -> Result<UndoOutcome, String> {
+    let op_dir = crate::appdata::dir("operations")?.join(&operation_id);
+    let mut record = journal::read(&op_dir).ok_or_else(|| "Opération introuvable.".to_string())?;
+    if record.undone_at.is_some() {
+        return Err("Ce nettoyage a déjà été annulé.".into());
+    }
+
+    let mut registry_restored = 0;
+    let mut registry_failed = 0;
+    let mut files_in_recycle_bin = 0;
+    for item in &record.items {
+        match item.status {
+            ItemStatus::Removed => {
+                let restored = item
+                    .backup
+                    .as_ref()
+                    .is_some_and(|b| registry::import(&op_dir.join(b)).is_ok());
+                if restored {
+                    registry_restored += 1;
+                } else {
+                    registry_failed += 1;
+                }
+            }
+            ItemStatus::Recycled => files_in_recycle_bin += 1,
+            _ => {}
+        }
+    }
+
+    let (undone_at, _) = crate::appdata::local_now();
+    record.undone_at = Some(undone_at);
+    journal::write(&op_dir, &record)?;
+
+    Ok(UndoOutcome {
+        registry_restored,
+        registry_failed,
+        files_in_recycle_bin,
+        note: undo_note(registry_restored, registry_failed, files_in_recycle_bin),
+    })
+}
+
+pub fn history() -> Result<Vec<OperationRecord>, String> {
+    journal::list()
+}
+
+fn act(
+    item: &RemovalItem,
+    index: usize,
+    op_dir: &Path,
+    recycler: &files::Recycler,
+) -> (ItemStatus, Option<String>) {
+    match item.kind {
+        ResidueKind::RegistryKey => remove_key(item, index, op_dir),
+        ResidueKind::RegistryValue => remove_value(item, index, op_dir),
+        ResidueKind::Folder | ResidueKind::File | ResidueKind::Shortcut => {
+            match recycler.recycle(&item.path) {
+                Ok(()) => (ItemStatus::Recycled, None),
+                Err(e) => (status_from(e), None),
+            }
+        }
+    }
+}
+
+fn remove_key(item: &RemovalItem, index: usize, op_dir: &Path) -> (ItemStatus, Option<String>) {
+    let filename = format!("{index:02}-{}.reg", crate::appdata::slug(&item.label));
+    if let Err(e) = registry::export_key(&item.path, &op_dir.join(&filename)) {
+        return (status_from(e), None);
+    }
+    match registry::delete_key(&item.path) {
+        Ok(()) => (ItemStatus::Removed, Some(filename)),
+        Err(e) => (status_from(e), Some(filename)),
+    }
+}
+
+fn remove_value(item: &RemovalItem, index: usize, op_dir: &Path) -> (ItemStatus, Option<String>) {
+    let Some(value_name) = &item.value_name else {
+        return (ItemStatus::Failed("Valeur sans nom.".into()), None);
+    };
+    let filename = format!("{index:02}-{}.reg", crate::appdata::slug(&item.label));
+    if let Err(e) = registry::backup_value(&item.path, value_name, &op_dir.join(&filename)) {
+        return (status_from(e), None);
+    }
+    match registry::delete_value(&item.path, value_name) {
+        Ok(()) => (ItemStatus::Removed, Some(filename)),
+        Err(e) => (status_from(e), Some(filename)),
+    }
+}
+
+fn status_from(err: OpError) -> ItemStatus {
+    if err.access_denied {
+        ItemStatus::NeedsElevation
+    } else {
+        ItemStatus::Failed(err.message)
+    }
+}
+
+/// La passe finale : un dossier d'éditeur (`…\Adobe`) devenu vide après le
+/// retrait de ses sous-dossiers part à son tour — mais seulement s'il est
+/// réellement vide et jamais une racine de zone (la garde le refuse).
+fn sweep_empty_parents_collect(
+    items: &[ItemOutcome],
+    guard: &Guard,
+    recycler: &files::Recycler,
+) -> Vec<ItemOutcome> {
+    let mut parents: BTreeSet<String> = BTreeSet::new();
+    for oc in items {
+        if oc.status == ItemStatus::Recycled && oc.kind == ResidueKind::Folder {
+            if let Some(parent) = Path::new(&oc.path).parent() {
+                parents.insert(parent.to_string_lossy().to_string());
+            }
+        }
+    }
+    let mut extra = Vec::new();
+    for parent in parents {
+        if guard.forbidden(ResidueKind::Folder, &parent) || !is_empty_dir(&parent) {
+            continue;
+        }
+        if recycler.recycle(&parent).is_ok() {
+            extra.push(ItemOutcome {
+                kind: ResidueKind::Folder,
+                category: Category::Files,
+                path: parent,
+                label: "Dossier d'éditeur devenu vide".into(),
+                value_name: None,
+                status: ItemStatus::Recycled,
+                backup: None,
+            });
+        }
+    }
+    extra
+}
+
+fn is_empty_dir(path: &str) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
+}
+
+fn outcome(item: &RemovalItem, status: ItemStatus, backup: Option<String>) -> ItemOutcome {
+    ItemOutcome {
+        kind: item.kind,
+        category: item.category,
+        path: item.path.clone(),
+        label: item.label.clone(),
+        value_name: item.value_name.clone(),
+        status,
+        backup,
+    }
+}
+
+fn seed_from(target: &RemovalTarget) -> ScanSeed {
+    ScanSeed {
+        name: target.name.clone(),
+        publisher: target.publisher.clone(),
+        install_dir: target.install_dir.clone(),
+        registry_key: target.registry_key.clone(),
+        executables: Vec::new(),
+        captured_shortcuts: Vec::new(),
+    }
+}
+
+fn undo_note(registry_restored: usize, registry_failed: usize, files: usize) -> String {
+    let mut parts = Vec::new();
+    if registry_restored > 0 {
+        parts.push(format!("{registry_restored} clé(s) de registre réimportée(s)"));
+    }
+    if registry_failed > 0 {
+        parts.push(format!("{registry_failed} clé(s) non réimportée(s)"));
+    }
+    if files > 0 {
+        parts.push(format!(
+            "{files} fichier(s) à ressortir de la corbeille (la restauration automatique n'est pas garantie)"
+        ));
+    }
+    if parts.is_empty() {
+        "Rien à annuler.".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::{Key, View, HKEY_CURRENT_USER};
+    use std::process::Command;
+
+    fn reg_add(root_sub: &str, extra: &[&str]) {
+        let ok = Command::new("reg")
+            .arg("add")
+            .arg(root_sub)
+            .args(extra)
+            .arg("/f")
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "reg add {root_sub}");
+    }
+
+    fn hkcu_key_exists(sub: &str) -> bool {
+        Key::open(HKEY_CURRENT_USER, sub, View::Force64).is_some()
+    }
+
+    fn hkcu_value(sub: &str, name: &str) -> Option<String> {
+        Key::open(HKEY_CURRENT_USER, sub, View::Force64).and_then(|k| k.string(name))
+    }
+
+    /// Le bout-en-bout de la phase 5 sur une cible jetable (un dossier %TEMP% et
+    /// des clés HKCU — aucun droit admin requis) : pré-vol, sauvegarde, corbeille
+    /// et suppression registre, passe des parents vides, journal, puis annulation
+    /// qui réimporte le registre à l'identique.
+    #[test]
+    fn retrait_reversible_bout_en_bout() {
+        let _serial = crate::testlock::serial();
+        let pid = std::process::id();
+
+        let temp = std::env::temp_dir().join(format!("exerese-remove-{pid}"));
+        let app = temp.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("data.bin"), b"x").unwrap();
+        let app_s = app.to_string_lossy().to_string();
+        let temp_s = temp.to_string_lossy().to_string();
+
+        let key_sub = format!(r"SOFTWARE\exerese-remove-{pid}-key");
+        let val_sub = format!(r"SOFTWARE\exerese-remove-{pid}-val");
+        reg_add(&format!(r"HKCU\{key_sub}"), &["/v", "Marker", "/t", "REG_SZ", "/d", "here"]);
+        reg_add(&format!(r"HKCU\{val_sub}"), &["/v", "Keep", "/t", "REG_SZ", "/d", "keep"]);
+        reg_add(&format!(r"HKCU\{val_sub}"), &["/v", "Drop", "/t", "REG_SZ", "/d", "drop"]);
+        let key_display = format!(r"HKEY_CURRENT_USER\{key_sub}");
+        let val_display = format!(r"HKEY_CURRENT_USER\{val_sub}");
+
+        let request = RemovalRequest {
+            target: RemovalTarget {
+                name: format!("exerese-remove-{pid}"),
+                publisher: None,
+                install_dir: None,
+                registry_key: None,
+            },
+            items: vec![
+                RemovalItem {
+                    kind: ResidueKind::Folder,
+                    category: Category::Files,
+                    path: app_s.clone(),
+                    label: "app".into(),
+                    value_name: None,
+                },
+                RemovalItem {
+                    kind: ResidueKind::RegistryKey,
+                    category: Category::Registry,
+                    path: key_display.clone(),
+                    label: "clé".into(),
+                    value_name: None,
+                },
+                RemovalItem {
+                    kind: ResidueKind::RegistryValue,
+                    category: Category::Startup,
+                    path: val_display.clone(),
+                    label: "Drop".into(),
+                    value_name: Some("Drop".into()),
+                },
+            ],
+            restore_point: false,
+        };
+
+        let record = perform(request).expect("perform");
+
+        // Fichiers : le dossier part à la corbeille, et son parent devenu vide aussi.
+        assert!(!files::exists(&app_s), "le dossier app doit être retiré");
+        assert!(!files::exists(&temp_s), "le parent devenu vide doit être balayé");
+        // Registre : la clé entière disparaît ; l'autre clé reste, sans sa valeur Drop.
+        assert!(!hkcu_key_exists(&key_sub), "la clé doit être supprimée");
+        assert!(hkcu_key_exists(&val_sub), "la clé de valeurs doit rester");
+        assert_eq!(hkcu_value(&val_sub, "Keep").as_deref(), Some("keep"));
+        assert!(hkcu_value(&val_sub, "Drop").is_none(), "la valeur Drop doit être supprimée");
+
+        let by_path = |p: &str| record.items.iter().find(|i| i.path.eq_ignore_ascii_case(p)).unwrap();
+        assert_eq!(by_path(&app_s).status, ItemStatus::Recycled);
+        assert_eq!(by_path(&key_display).status, ItemStatus::Removed);
+        assert!(by_path(&key_display).backup.is_some(), "la clé doit avoir un .reg");
+        assert_eq!(by_path(&val_display).status, ItemStatus::Removed);
+
+        // Journal : manifeste + les .reg de sauvegarde présents sur disque.
+        let op_dir = crate::appdata::dir("operations").unwrap().join(&record.id);
+        assert!(op_dir.join("manifest.json").exists(), "manifeste écrit");
+        for item in &record.items {
+            if let Some(backup) = &item.backup {
+                assert!(op_dir.join(backup).exists(), "sauvegarde {backup} sur disque");
+            }
+        }
+
+        // Annulation : le registre revient exactement.
+        let undone = undo(record.id.clone()).expect("undo");
+        assert!(undone.registry_restored >= 2, "clé + valeur réimportées");
+        assert!(hkcu_key_exists(&key_sub), "la clé doit être restaurée");
+        assert_eq!(hkcu_value(&key_sub, "Marker").as_deref(), Some("here"));
+        assert_eq!(hkcu_value(&val_sub, "Drop").as_deref(), Some("drop"), "Drop doit revenir");
+        assert!(undone.files_in_recycle_bin >= 1, "au moins un fichier compté en corbeille");
+
+        // Ménage des clés de test (les fichiers restent en corbeille, comme prévu).
+        for sub in [&key_sub, &val_sub] {
+            let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{sub}"), "/f"]).output();
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+}

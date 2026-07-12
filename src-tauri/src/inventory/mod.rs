@@ -4,6 +4,8 @@ mod store_apps;
 
 pub mod icons;
 
+pub use resolve::{is_msiexec, parse_command_exe};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
@@ -28,7 +30,7 @@ pub struct Program {
     pub icon: Option<IconSource>,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
     Msi,
@@ -36,7 +38,7 @@ pub enum Origin {
     Store,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     Machine,
@@ -94,6 +96,7 @@ mod tests {
     /// manuel avec Réglages > Applications (cargo test -- --nocapture).
     #[test]
     fn rapport_inventaire() {
+        let _serial = crate::testlock::serial();
         let inventory = collect().expect("l'inventaire ne doit pas échouer");
         let programs = &inventory.programs;
         assert!(!programs.is_empty());

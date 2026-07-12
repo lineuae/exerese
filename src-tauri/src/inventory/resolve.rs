@@ -285,7 +285,7 @@ pub fn parse_command_exe(command: &str) -> Option<String> {
     command.split(' ').next().map(str::to_string)
 }
 
-fn is_msiexec(exe: &str) -> bool {
+pub fn is_msiexec(exe: &str) -> bool {
     Path::new(exe)
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("msiexec"))
