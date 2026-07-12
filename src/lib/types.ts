@@ -76,8 +76,16 @@ export interface UninstallStart {
  */
 export type ReviewMode = "cleanup" | "preview" | "forced";
 
-export type ResidueKind = "folder" | "file" | "shortcut" | "registryKey" | "registryValue";
-export type Category = "files" | "registry" | "startup" | "shortcuts" | "traces";
+export type ResidueKind =
+  | "folder"
+  | "file"
+  | "shortcut"
+  | "registryKey"
+  | "registryValue"
+  | "service"
+  | "scheduledTask"
+  | "firewallRule";
+export type Category = "files" | "registry" | "startup" | "shortcuts" | "system" | "traces";
 export type Confidence = "tresSur" | "sur" | "douteux";
 
 export interface Residue {
@@ -154,6 +162,8 @@ export interface UndoOutcome {
   registryRestored: number;
   registryFailed: number;
   filesInRecycleBin: number;
+  /** Objets système retirés : non recréés (définition conservée au journal). */
+  systemRemoved: number;
   note: string;
 }
 

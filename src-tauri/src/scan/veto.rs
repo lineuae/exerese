@@ -103,7 +103,10 @@ impl Guard {
     /// C:\Windows, une racine de lecteur nue, ou la racine nue d'une zone.
     /// Écarté en silence (jamais montré, pas même « protégé »).
     pub fn forbidden(&self, kind: ResidueKind, path: &str) -> bool {
-        if matches!(kind, ResidueKind::RegistryKey | ResidueKind::RegistryValue) {
+        // Seuls les chemins de fichiers ont des zones interdites ; une clé de
+        // registre ou un objet système (dont le « chemin » est un nom de service)
+        // ne s'y mesure pas.
+        if !matches!(kind, ResidueKind::Folder | ResidueKind::File | ResidueKind::Shortcut) {
             return false;
         }
         let low = canon(path);
@@ -127,7 +130,7 @@ impl Guard {
     }
 
     pub fn veto(&self, kind: ResidueKind, path: &str, label: &str) -> Option<String> {
-        if matches!(kind, ResidueKind::RegistryKey | ResidueKind::RegistryValue) {
+        if !matches!(kind, ResidueKind::Folder | ResidueKind::File | ResidueKind::Shortcut) {
             return None;
         }
         let low = canon(path);

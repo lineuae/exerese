@@ -33,12 +33,13 @@
   // L'aperçu est la seule revue qui n'agit pas : on désinstalle d'abord.
   const canRemove = $derived(mode !== "preview");
 
-  const GROUP_ORDER: Category[] = ["files", "registry", "startup", "shortcuts", "traces"];
+  const GROUP_ORDER: Category[] = ["files", "registry", "startup", "shortcuts", "system", "traces"];
   const categoryLabels: Record<Category, string> = {
     files: "Fichiers",
     registry: "Registre",
     startup: "Démarrage automatique",
     shortcuts: "Raccourcis",
+    system: "Objets système",
     traces: "Traces d'exécution",
   };
   const confidenceLabels: Record<Confidence, string> = {
@@ -50,6 +51,8 @@
   const keyOf = (r: Residue) => `${r.path.toLowerCase()} ${(r.valueName ?? "").toLowerCase()}`;
   const sizeable = (r: Residue) => r.kind === "folder" || r.kind === "file";
   const isRegistry = (r: Residue) => r.kind === "registryKey" || r.kind === "registryValue";
+  // Objets système : retirés via leur API, sans corbeille — jamais présélectionnés.
+  const isSystem = (r: Residue) => r.category === "system";
   const level = (c: Confidence) => (c === "tresSur" ? 3 : c === "sur" ? 2 : 1);
   const boxState = (s: "all" | "some" | "none") =>
     s === "all" ? "on" : s === "some" ? "mixed" : "off";
@@ -67,7 +70,7 @@
     return Object.fromEntries(
       report.residues
         .filter((r) => r.protected === null)
-        .map((r) => [keyOf(r), r.confidence === "tresSur"]),
+        .map((r) => [keyOf(r), r.confidence === "tresSur" && !isSystem(r)]),
     );
   }
   let sizes = $state<Record<string, number>>({});
@@ -76,6 +79,7 @@
     registry: false,
     startup: false,
     shortcuts: false,
+    system: false,
     traces: true,
   });
   let processes = $state<RunningProcess[]>([]);
@@ -98,6 +102,7 @@
   const measured = $derived(removable.filter(sizeable).every((r) => keyOf(r) in sizes));
   const selectedItems = $derived(removable.filter((r) => checked[keyOf(r)]));
   const selectedBytes = $derived(bytesOf(selectedItems));
+  const selectedSystem = $derived(selectedItems.filter(isSystem).length);
   const allState = $derived(stateOf(removable));
   const selectedByGroup = $derived(
     GROUP_ORDER.map((cat) => ({
@@ -194,7 +199,7 @@
   const stateOrder: ItemState[] = ["recycled", "removed", "needsElevation", "failed", "refused", "skipped"];
   const stateLabels: Record<ItemState, string> = {
     recycled: "à la corbeille",
-    removed: "retiré du registre",
+    removed: "retiré",
     needsElevation: "droits administrateur requis",
     failed: "en échec",
     refused: "protégé au dernier contrôle",
@@ -522,7 +527,7 @@
             <span class="text-text"
               >{selectedItems.length} élément{selectedItems.length > 1 ? "s" : ""}</span
             >{#if selectedBytes > 0} · <span class="text-text">{formatBytes(selectedBytes)}</span
-              >{/if} — les fichiers partent à la corbeille.
+              >{/if} à retirer.
           </p>
           <ul class="mt-3 space-y-1">
             {#each selectedByGroup as g (g.cat)}
@@ -532,11 +537,26 @@
               </li>
             {/each}
           </ul>
-          <p class="mt-3.5 flex gap-2 text-faint">
-            <span class="mt-px shrink-0 text-accent">{@render lock()}</span>
-            Les clés de registre sont exportées en .reg avant suppression. Rien n'est effacé
-            définitivement : le nettoyage reste annulable.
-          </p>
+          {#if selectedSystem < selectedItems.length}
+            <p class="mt-3.5 flex gap-2 text-faint">
+              <span class="mt-px shrink-0 text-accent">{@render lock()}</span>
+              Fichiers à la corbeille, clés de registre exportées en .reg avant suppression — ce
+              nettoyage-là reste annulable.
+            </p>
+          {/if}
+          {#if selectedSystem > 0}
+            <p class="mt-3 flex gap-2 text-faint">
+              <span class="mt-px shrink-0 text-danger">{@render lock()}</span>
+              <span>
+                <span class="text-text"
+                  >{selectedSystem} objet{selectedSystem > 1 ? "s" : ""} système</span
+                >
+                (service, tâche) — retiré{selectedSystem > 1 ? "s" : ""} définitivement, sans
+                corbeille. Leur définition complète est journalisée (réimportable), mais l'annulation
+                ne les recrée pas.
+              </span>
+            </p>
+          {/if}
           <button
             class="mt-4 flex w-full items-start gap-2.5 text-left"
             onclick={() => (restorePoint = !restorePoint)}
@@ -600,7 +620,7 @@
             class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
             onclick={runRemoval}
           >
-            Envoyer à la corbeille
+            {selectedSystem > 0 ? "Retirer la sélection" : "Envoyer à la corbeille"}
           </button>
         {:else if removalPhase === "working"}
           <button class="rounded-md border border-edge px-3.5 py-1.5 text-faint" disabled>
@@ -730,10 +750,14 @@
       <div
         class="mt-1.5 flex gap-4 text-faint opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"
       >
-        <button class="hover:text-accent" onclick={() => inspect(r)}>
-          {isRegistry(r) ? "Ouvrir dans regedit" : "Ouvrir dans l'Explorateur"}
+        {#if !isSystem(r)}
+          <button class="hover:text-accent" onclick={() => inspect(r)}>
+            {isRegistry(r) ? "Ouvrir dans regedit" : "Ouvrir dans l'Explorateur"}
+          </button>
+        {/if}
+        <button class="hover:text-accent" onclick={() => copyPath(r)}>
+          {isSystem(r) ? "Copier le nom" : "Copier le chemin"}
         </button>
-        <button class="hover:text-accent" onclick={() => copyPath(r)}>Copier le chemin</button>
       </div>
     </div>
   </div>

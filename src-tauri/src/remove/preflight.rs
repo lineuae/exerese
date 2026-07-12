@@ -37,6 +37,9 @@ fn still_present(item: &RemovalItem) -> bool {
             Some(name) => key_open(&item.path).and_then(|k| k.raw_value(name)).is_some(),
             None => key_open(&item.path).is_some(),
         },
+        ResidueKind::Service | ResidueKind::ScheduledTask | ResidueKind::FirewallRule => {
+            super::system::still_present(item)
+        }
     }
 }
 

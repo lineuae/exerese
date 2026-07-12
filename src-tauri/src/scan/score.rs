@@ -21,6 +21,10 @@ const PUBLISHER_FOLDER: i32 = 35;
 const NAME_CONTAINS: i32 = 30;
 const NAME_CLOSE_MAX: f32 = 45.0;
 const RIVAL_PENALTY: i32 = -60;
+// Un objet système (service, tâche, règle) n'est retenu que si son exécutable
+// vit dans le dossier d'installation : un lien fort, donc Très sûr. La
+// présélection l'exclut malgré tout (retrait définitif — décision explicite).
+const SYSTEM_OBJECT: i32 = 110;
 
 const FLOOR: i32 = 30;
 const SUR: i32 = 60;
@@ -90,6 +94,9 @@ pub enum Signal {
     PublisherFolder,
     Name(NameMatch),
     Rival(String),
+    /// Objet système ; porte sa propre preuve (le finder connaît le type et le
+    /// binaire), affichée telle quelle par la revue.
+    SystemObject(String),
 }
 
 impl Signal {
@@ -107,6 +114,7 @@ impl Signal {
             Signal::Name(NameMatch::Contains) => NAME_CONTAINS,
             Signal::Name(NameMatch::Close(sim)) => (sim * NAME_CLOSE_MAX) as i32,
             Signal::Rival(_) => RIVAL_PENALTY,
+            Signal::SystemObject(_) => SYSTEM_OBJECT,
         }
     }
 
@@ -133,6 +141,7 @@ impl Signal {
             Signal::Rival(other) => {
                 format!("À vérifier : proche d'un autre programme installé, « {other} ».")
             }
+            Signal::SystemObject(evidence) => evidence.clone(),
         }
     }
 }

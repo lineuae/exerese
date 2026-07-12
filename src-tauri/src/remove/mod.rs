@@ -12,6 +12,7 @@ mod journal;
 mod preflight;
 mod registry;
 mod restore_point;
+mod system;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -102,6 +103,8 @@ pub struct UndoOutcome {
     pub registry_restored: usize,
     pub registry_failed: usize,
     pub files_in_recycle_bin: usize,
+    /// Objets système retirés : non recréés (définition conservée au journal).
+    pub system_removed: usize,
     pub note: String,
 }
 
@@ -195,8 +198,12 @@ pub fn undo(operation_id: String) -> Result<UndoOutcome, String> {
     let mut registry_restored = 0;
     let mut registry_failed = 0;
     let mut files_in_recycle_bin = 0;
+    let mut system_removed = 0;
     for item in &record.items {
         match item.status {
+            // Un objet système « retiré » a sa définition au journal, jamais un
+            // .reg : on ne le réimporte pas, on le signale simplement.
+            ItemStatus::Removed if item.kind.is_system() => system_removed += 1,
             ItemStatus::Removed => {
                 let restored = item
                     .backup
@@ -221,7 +228,8 @@ pub fn undo(operation_id: String) -> Result<UndoOutcome, String> {
         registry_restored,
         registry_failed,
         files_in_recycle_bin,
-        note: undo_note(registry_restored, registry_failed, files_in_recycle_bin),
+        system_removed,
+        note: undo_note(registry_restored, registry_failed, files_in_recycle_bin, system_removed),
     })
 }
 
@@ -243,6 +251,9 @@ fn act(
                 Ok(()) => (ItemStatus::Recycled, None),
                 Err(e) => (status_from(e), None),
             }
+        }
+        ResidueKind::Service | ResidueKind::ScheduledTask | ResidueKind::FirewallRule => {
+            system::remove(item, index, op_dir)
         }
     }
 }
@@ -343,7 +354,7 @@ fn seed_from(target: &RemovalTarget) -> ScanSeed {
     }
 }
 
-fn undo_note(registry_restored: usize, registry_failed: usize, files: usize) -> String {
+fn undo_note(registry_restored: usize, registry_failed: usize, files: usize, system: usize) -> String {
     let mut parts = Vec::new();
     if registry_restored > 0 {
         parts.push(format!("{registry_restored} clé(s) de registre réimportée(s)"));
@@ -354,6 +365,11 @@ fn undo_note(registry_restored: usize, registry_failed: usize, files: usize) -> 
     if files > 0 {
         parts.push(format!(
             "{files} fichier(s) à ressortir de la corbeille (la restauration automatique n'est pas garantie)"
+        ));
+    }
+    if system > 0 {
+        parts.push(format!(
+            "{system} objet(s) système non recréé(s) — leur définition reste au journal, réimportable à la main"
         ));
     }
     if parts.is_empty() {
@@ -486,5 +502,78 @@ mod tests {
             let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{sub}"), "/f"]).output();
         }
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Bout-en-bout d'un objet système sans droits admin : une tâche planifiée
+    /// par-utilisateur, créée via schtasks, dont l'action pointe dans un dossier
+    /// jetable. Le scan doit la retrouver (lien au dossier d'installation), le
+    /// retrait la supprimer pour de bon en journalisant son XML.
+    #[test]
+    fn retrait_tache_planifiee_bout_en_bout() {
+        let _serial = crate::testlock::serial();
+        let pid = std::process::id();
+
+        let dir = std::env::temp_dir().join(format!("exerese-task-{pid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("widget.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let task = format!(r"\exerese-test-{pid}");
+
+        let created = Command::new("schtasks")
+            .args(["/create", "/tn", &task, "/tr", &exe.to_string_lossy(), "/sc", "ONCE", "/st", "23:59", "/f"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !created {
+            println!("schtasks indisponible — test ignoré");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let seed = ScanSeed {
+            name: format!("Widget {pid}"),
+            publisher: None,
+            install_dir: Some(dir.to_string_lossy().to_string()),
+            registry_key: None,
+            executables: vec![exe.to_string_lossy().to_string()],
+            captured_shortcuts: vec![],
+        };
+        let report = crate::scan::run(&seed, &inventory);
+        let found = report.residues.iter().find(|r| r.kind == ResidueKind::ScheduledTask);
+        assert!(found.is_some(), "le scan doit retrouver la tâche liée au dossier d'installation");
+        let residue = found.unwrap();
+        assert!(residue.protected.is_none(), "la tâche n'est pas vétôtée");
+
+        let request = RemovalRequest {
+            target: RemovalTarget {
+                name: seed.name.clone(),
+                publisher: None,
+                install_dir: seed.install_dir.clone(),
+                registry_key: None,
+            },
+            items: vec![RemovalItem {
+                kind: ResidueKind::ScheduledTask,
+                category: Category::System,
+                path: residue.path.clone(),
+                label: residue.label.clone(),
+                value_name: None,
+            }],
+            restore_point: false,
+        };
+        let record = perform(request).expect("perform");
+        let outcome = &record.items[0];
+        assert_eq!(outcome.status, ItemStatus::Removed, "la tâche doit être retirée");
+        let backup = outcome.backup.as_ref().expect("le XML de la tâche est journalisé");
+        let op_dir = crate::appdata::dir("operations").unwrap().join(&record.id);
+        assert!(op_dir.join(backup).exists(), "le XML journalisé est sur disque");
+
+        let still = Command::new("schtasks")
+            .args(["/query", "/tn", &task])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(!still, "la tâche ne doit plus exister");
+
+        let _ = Command::new("schtasks").args(["/delete", "/tn", &task, "/f"]).output();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -8,6 +8,7 @@ mod links;
 mod name;
 mod registry;
 mod score;
+mod system;
 mod veto;
 
 pub use veto::Guard;
@@ -102,6 +103,17 @@ pub enum ResidueKind {
     Shortcut,
     RegistryKey,
     RegistryValue,
+    Service,
+    ScheduledTask,
+    FirewallRule,
+}
+
+impl ResidueKind {
+    /// Un objet système : ni fichier ni clé, retiré via son API propre (SCM,
+    /// planificateur, pare-feu), sans corbeille et hors présélection.
+    pub fn is_system(self) -> bool {
+        matches!(self, ResidueKind::Service | ResidueKind::ScheduledTask | ResidueKind::FirewallRule)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -112,6 +124,7 @@ pub enum Category {
     Startup,
     Shortcuts,
     Traces,
+    System,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -133,6 +146,7 @@ pub fn run(seed: &ScanSeed, inventory: &Inventory) -> ScanReport {
     links::find(seed, &ctx, &mut candidates);
     registry::find(&ctx, &mut candidates);
     registry::find_traces(&ctx, &mut candidates);
+    system::find(&ctx, &mut candidates);
 
     let mut residues: Vec<Residue> =
         candidates.into_iter().filter_map(|c| score::finalize(c, &ctx, &guard)).collect();
@@ -200,7 +214,8 @@ fn cat_order(c: Category) -> u8 {
         Category::Registry => 1,
         Category::Startup => 2,
         Category::Shortcuts => 3,
-        Category::Traces => 4,
+        Category::System => 4,
+        Category::Traces => 5,
     }
 }
 
