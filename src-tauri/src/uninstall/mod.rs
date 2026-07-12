@@ -60,7 +60,7 @@ pub enum UninstallKind {
 pub fn start(req: UninstallRequest) -> Result<UninstallStart, String> {
     if req.orphan {
         return Err(
-            "Le désinstalleur est introuvable — le retrait forcé arrivera dans une prochaine version."
+            "Programme orphelin : son désinstalleur est introuvable. Utilisez le retrait forcé."
                 .to_string(),
         );
     }

@@ -1,9 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { fade } from "svelte/transition";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { listPrograms, loadIcons, openRegistryKey, scanInstalled, scanSnapshot } from "$lib/api";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import {
+    listPrograms,
+    loadIcons,
+    openRegistryKey,
+    scanInstalled,
+    scanPath,
+    scanSnapshot,
+  } from "$lib/api";
   import { fold, formatBytes, formatDate } from "$lib/format";
-  import type { LocationSource, Program, ScanReport, UninstallSnapshot } from "$lib/types";
+  import type { LocationSource, Program, ReviewMode, ScanReport, UninstallSnapshot } from "$lib/types";
   import Review from "$lib/Review.svelte";
   import Uninstall from "$lib/Uninstall.svelte";
   import History from "$lib/History.svelte";
@@ -21,9 +30,11 @@
   let sortAsc = $state(true);
   let selectedId = $state<string | null>(null);
   let removing = $state<Program | null>(null);
-  let review = $state<{ report: ScanReport; preview: boolean } | null>(null);
+  let review = $state<{ report: ScanReport; mode: ReviewMode } | null>(null);
   let scanning = $state<string | null>(null);
   let showHistory = $state(false);
+  let forcedMenu = $state(false);
+  let forcedError = $state("");
   let notice = $state("");
 
   const collator = new Intl.Collator("fr", { sensitivity: "base" });
@@ -139,7 +150,7 @@
   async function runPreview(program: Program) {
     scanning = program.name;
     try {
-      review = { report: await scanInstalled(program), preview: true };
+      review = { report: await scanInstalled(program), mode: "preview" };
     } catch (e) {
       flash(String(e));
     } finally {
@@ -150,11 +161,51 @@
   async function runCleanup(snapshot: UninstallSnapshot) {
     scanning = snapshot.name;
     try {
-      review = { report: await scanSnapshot(snapshot), preview: false };
+      review = { report: await scanSnapshot(snapshot), mode: "cleanup" };
     } catch (e) {
       flash(String(e));
     } finally {
       scanning = null;
+    }
+  }
+
+  // Retrait forcé d'un orphelin déjà répertorié : même scan que l'aperçu, mais
+  // la revue autorise le retrait — aucun désinstalleur natif ne viendra avant.
+  async function runForced(program: Program) {
+    scanning = program.name;
+    try {
+      review = { report: await scanInstalled(program), mode: "forced" };
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      scanning = null;
+    }
+  }
+
+  // Retrait forcé d'un programme non répertorié (portable) pointé à la main.
+  async function runForcedPath(path: string) {
+    scanning = path.split(/[\\/]/).pop() || path;
+    try {
+      review = { report: await scanPath(path), mode: "forced" };
+    } catch (e) {
+      forcedError = String(e);
+    } finally {
+      scanning = null;
+    }
+  }
+
+  async function pickForced(directory: boolean) {
+    forcedMenu = false;
+    try {
+      const path = await openDialog({
+        directory,
+        multiple: false,
+        title: directory ? "Dossier du programme à retirer" : "Exécutable du programme à retirer",
+        filters: directory ? undefined : [{ name: "Exécutable", extensions: ["exe"] }],
+      });
+      if (typeof path === "string") runForcedPath(path);
+    } catch (e) {
+      forcedError = String(e);
     }
   }
 
@@ -172,8 +223,14 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (removing || review || scanning || showHistory) return;
-    if (e.key === "Escape") selectedId = null;
+    if (e.key !== "Escape") return;
+    if (forcedMenu) {
+      forcedMenu = false;
+    } else if (forcedError) {
+      forcedError = "";
+    } else if (!removing && !review && !scanning && !showHistory) {
+      selectedId = null;
+    }
   }}
 />
 
@@ -205,6 +262,41 @@
           class="w-72 rounded-md border border-edge bg-surface py-1.5 pl-8 pr-3
                  placeholder:text-faint focus:border-dim focus:outline-none"
         />
+      </div>
+      <div class="relative">
+        <button
+          onclick={() => (forcedMenu = !forcedMenu)}
+          class="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-dim hover:bg-raised hover:text-text"
+        >
+          {@render target()}
+          Retrait forcé
+        </button>
+        {#if forcedMenu}
+          <button
+            class="fixed inset-0 z-10 cursor-default"
+            aria-label="Fermer le menu"
+            onclick={() => (forcedMenu = false)}
+          ></button>
+          <div
+            class="absolute right-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-edge bg-surface p-1 shadow-2xl"
+          >
+            <button
+              onclick={() => pickForced(true)}
+              class="block w-full rounded-md px-3 py-2 text-left text-dim hover:bg-raised hover:text-text"
+            >
+              Choisir le dossier du programme…
+            </button>
+            <button
+              onclick={() => pickForced(false)}
+              class="block w-full rounded-md px-3 py-2 text-left text-dim hover:bg-raised hover:text-text"
+            >
+              Choisir un exécutable (.exe)…
+            </button>
+            <p class="px-3 pb-1.5 pt-1.5 leading-snug text-faint">
+              Pour un programme orphelin ou portable, sans désinstalleur. Rien n'est retiré sans revue.
+            </p>
+          </div>
+        {/if}
       </div>
       <button
         onclick={() => (showHistory = true)}
@@ -354,10 +446,11 @@
         <div class="mt-5 space-y-2">
           {#if selected.orphan}
             <button
-              disabled
-              class="w-full rounded-md border border-edge px-3 py-2 text-faint"
+              class="w-full rounded-md bg-accent px-3 py-2 font-medium text-accent-ink hover:bg-accent-bright disabled:opacity-50"
+              onclick={() => runForced(selected!)}
+              disabled={scanning !== null}
             >
-              Désinstalleur introuvable
+              Retrait forcé
             </button>
           {:else}
             <button
@@ -377,8 +470,9 @@
           </button>
           {#if selected.orphan}
             <p class="text-faint">
-              Le retrait forcé de ce programme orphelin arrivera dans une prochaine version. En
-              attendant, l'analyse repère déjà ses fichiers et clés.
+              Son désinstalleur d'origine est introuvable. Le retrait forcé repère et retire ses
+              fichiers et clés directement — réversible, mais sans défaire d'éventuels services ou
+              licences.
             </p>
           {/if}
         </div>
@@ -493,8 +587,34 @@
 
 {#if review}
   {#key review}
-    <Review report={review.report} preview={review.preview} onClose={() => (review = null)} />
+    <Review report={review.report} mode={review.mode} onClose={() => (review = null)} />
   {/key}
+{/if}
+
+{#if forcedError}
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6"
+    role="dialog"
+    aria-modal="true"
+    transition:fade={{ duration: 120 }}
+  >
+    <div class="w-[440px] max-w-full rounded-xl border border-edge bg-surface shadow-2xl">
+      <div class="px-6 pt-5">
+        <h2 class="text-head font-semibold leading-tight">Retrait forcé impossible</h2>
+      </div>
+      <div class="px-6 py-4 text-dim">
+        <p class="leading-relaxed">{forcedError}</p>
+      </div>
+      <div class="flex justify-end border-t border-edge px-6 py-4">
+        <button
+          class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
+          onclick={() => (forcedError = "")}
+        >
+          Compris
+        </button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 {#if showHistory}
@@ -544,6 +664,13 @@
   <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4">
     <circle cx="8" cy="8" r="6" />
     <path d="M8 4.5V8l2.5 1.5" stroke-linecap="round" stroke-linejoin="round" />
+  </svg>
+{/snippet}
+
+{#snippet target()}
+  <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4">
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M8 1.5v2.2M8 12.3v2.2M1.5 8h2.2M12.3 8h2.2" stroke-linecap="round" />
   </svg>
 {/snippet}
 

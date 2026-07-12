@@ -47,6 +47,11 @@ export function scanInstalled(program: Program): Promise<ScanReport> {
   return invoke("scan_installed", { program });
 }
 
+/** Retrait forcé : amorce un scan depuis un dossier ou un exécutable pointé. */
+export function scanPath(path: string): Promise<ScanReport> {
+  return invoke("scan_path", { path });
+}
+
 /** Taille récupérable d'un fichier ou dossier, calculée à la demande (différé). */
 export function directorySize(path: string): Promise<number> {
   return invoke("directory_size", { path });

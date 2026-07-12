@@ -1,5 +1,6 @@
 mod appdata;
 mod commands;
+mod forced;
 mod inventory;
 mod process;
 mod registry;
@@ -7,6 +8,7 @@ mod remove;
 mod scan;
 mod shortcuts;
 mod uninstall;
+mod version_info;
 
 use tauri::Manager;
 
@@ -27,6 +29,7 @@ pub fn run() {
             commands::is_removed,
             commands::scan_snapshot,
             commands::scan_installed,
+            commands::scan_path,
             commands::directory_size,
             commands::processes_in_dir,
             commands::close_process,

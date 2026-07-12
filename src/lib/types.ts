@@ -69,6 +69,13 @@ export interface UninstallStart {
   launchedCommand: string;
 }
 
+/**
+ * Le cadre de la revue : nettoyage réel après désinstallation native, aperçu
+ * non destructif d'un programme encore installé, ou retrait forcé (orphelin /
+ * portable, sans désinstalleur). Seul l'aperçu interdit le retrait.
+ */
+export type ReviewMode = "cleanup" | "preview" | "forced";
+
 export type ResidueKind = "folder" | "file" | "shortcut" | "registryKey" | "registryValue";
 export type Category = "files" | "registry" | "startup" | "shortcuts" | "traces";
 export type Confidence = "tresSur" | "sur" | "douteux";

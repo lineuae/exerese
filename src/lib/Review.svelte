@@ -19,13 +19,19 @@
     ItemState,
     OperationRecord,
     Residue,
+    ReviewMode,
     RunningProcess,
     ScanReport,
     UndoOutcome,
   } from "$lib/types";
 
-  let { report, preview, onClose }: { report: ScanReport; preview: boolean; onClose: () => void } =
+  let { report, mode, onClose }: { report: ScanReport; mode: ReviewMode; onClose: () => void } =
     $props();
+
+  const preview = $derived(mode === "preview");
+  const forced = $derived(mode === "forced");
+  // L'aperçu est la seule revue qui n'agit pas : on désinstalle d'abord.
+  const canRemove = $derived(mode !== "preview");
 
   const GROUP_ORDER: Category[] = ["files", "registry", "startup", "shortcuts", "traces"];
   const categoryLabels: Record<Category, string> = {
@@ -159,7 +165,7 @@
   }
 
   async function refreshProcesses() {
-    if (preview || !report.target.installDir) return;
+    if (!canRemove || !report.target.installDir) return;
     try {
       processes = await processesInDir(report.target.installDir);
     } catch {
@@ -281,7 +287,7 @@
   <header class="flex items-start justify-between gap-6 px-7 pb-4 pt-5">
     <div class="min-w-0">
       <h1 class="text-title font-semibold tracking-tight">
-        {preview ? "Aperçu du nettoyage" : "Résidus à retirer"}
+        {preview ? "Aperçu du nettoyage" : forced ? "Retrait forcé" : "Résidus à retirer"}
       </h1>
       <p class="mt-1 truncate text-dim">
         <span class="text-text">{report.target.name}</span>
@@ -313,6 +319,13 @@
       <p class="border-b border-edge bg-surface px-7 py-2.5 text-dim">
         <span class="text-accent">Aperçu</span> — « {report.target.name} » est encore installé. Ceci
         simule le nettoyage qui suivrait sa désinstallation ; rien n'est retiré ici.
+      </p>
+    {:else if forced}
+      <p class="border-b border-edge bg-surface px-7 py-2.5 text-dim">
+        <span class="text-accent">Retrait forcé</span> — aucun désinstalleur n'a été exécuté ; « {report
+          .target.name} » n'en a plus. exérèse retire directement les fichiers, clés et raccourcis
+        repérés — d'éventuels services ou licences, eux, ne sont pas défaits. Tout part à la corbeille
+        et reste annulable.
       </p>
     {/if}
 
@@ -465,7 +478,7 @@
       >
         Fermer
       </button>
-      {#if removable.length && !preview}
+      {#if removable.length && canRemove}
         <button
           class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
           disabled={selectedItems.length === 0}

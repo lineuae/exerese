@@ -51,6 +51,24 @@ pub async fn scan_installed(program: UninstallRequest) -> Result<ScanReport, Str
     scan_from(ScanSeed::from_request(&program)).await
 }
 
+/// Retrait forcé (phase 7) : amorce un scan pour un programme sans désinstalleur
+/// exploitable — un orphelin ou un portable — depuis un dossier ou un exécutable
+/// pointé. `forced::seed_from_path` rejette d'emblée une cible dangereuse (zone
+/// partagée, programme installé sain). Dry-run comme les autres ; le retrait
+/// éventuel passe par la revue.
+#[tauri::command]
+pub async fn scan_path(path: String) -> Result<ScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let inventory = inventory::collect()?;
+        let seed = crate::forced::seed_from_path(&path, &inventory)?;
+        let report = scan::run(&seed, &inventory);
+        let _ = scan::persist(&report);
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("Scan interrompu : {e}"))?
+}
+
 async fn scan_from(seed: ScanSeed) -> Result<ScanReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let inventory = inventory::collect()?;
