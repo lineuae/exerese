@@ -42,11 +42,12 @@ exerese/
 ├── svelte.config.js          adapter-static, fallback index.html (SPA)
 ├── vite.config.js            port 1420 fixe, src-tauri ignoré
 ├── src/
-│   ├── app.css               jetons provisoires : rampe neutre, pas d'accent (phase design)
+│   ├── app.css               identité (phase 6) : rampe neutre froide + accent or, échelle fermée, battement
 │   ├── app.html              coquille, lang="fr", fond sombre anti-flash
-│   ├── lib/                  types.ts (miroir du contrat IPC), api.ts (invoke), format.ts (fr)
+│   ├── lib/                  types.ts (miroir du contrat IPC), api.ts (invoke), format.ts (fr : octets, date, date+heure)
 │   │                         Uninstall.svelte : overlay de désinstallation (confirmer → suivre → terminé → revue)
 │   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait réservé au flux de nettoyage
+│   │                         History.svelte : historique des nettoyages (journal relu, cartes dépliables, annuler / ouvrir la corbeille)
 │   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus)
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
@@ -180,11 +181,26 @@ des autres utilisateurs.
 
 ## Design
 
-Pas encore arrêté — c'est une phase à part entière. L'identité (référence
-produit, accent, vraie icône, ton) sera propre au projet ; en attendant,
-app.css ne contient qu'une rampe neutre et l'icône est un placeholder
-(scripts/gen-icon.ps1). UI en français, verbes précis (« Désinstaller »,
-« Inspecter », « Retirer »), jamais d'emojis.
+Identité « éclairage opératoire », arrêtée en phase 6. Référence de ton : la
+précision sobre de Linear/Warp — sombre, dense, sans esbroufe. Les jetons
+vivent dans `src/app.css` :
+
+- **Champ sombre froid + un seul accent chaud.** L'or (`--color-accent`,
+  #d9a441) est la seule couleur porteuse : action primaire, sélection, barres
+  de confiance, sélection de ligne. Le rouge (`--color-danger`) est tenu en
+  réserve pour le seul échec réel (retrait impossible, « forcer » un process) —
+  le retrait vers la corbeille étant réversible, son bouton reste en or, sans
+  alarme.
+- **Échelle de texte fermée** à quatre tailles (`text-meta` / `text-body` /
+  `text-head` / `text-title`) plus `text-mono` pour les chemins. Ne pas
+  rouvrir l'échelle ni le nuancier « en attendant » quoi que ce soit.
+- **Icône** : l'incision d'or éclairée (halo → tranche → cœur vif) sur le champ
+  sombre, `scripts/gen-icon.ps1` → `npm run tauri -- icon`.
+- **Mouvement signifiant seulement** : entrée en fondu des overlays, battement
+  (`animate-breathe`) des procédés vivants (scan, retrait), rien d'autre.
+
+UI en français, verbes précis (« Désinstaller », « Inspecter », « Retirer »),
+jamais d'emojis. Liseré or au clavier (`:focus-visible`).
 
 ## Style de travail
 
