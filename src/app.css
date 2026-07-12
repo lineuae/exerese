@@ -1,11 +1,14 @@
 @import "tailwindcss";
 
 /*
- * Jetons provisoires (phase 0) : une rampe neutre et rien d'autre. Aucune
- * couleur porteuse tant que l'identité n'est pas arrêtée en phase design —
- * ne pas en introduire une « en attendant ».
+ * Identité (phase 6) — « éclairage opératoire ». Un champ sombre froid, un seul
+ * accent chaud (l'or de l'incision, de la lampe) porté par l'action, la
+ * sélection et la confiance ; un rouge tenu en réserve pour le seul échec réel.
+ * L'échelle de texte est fermée à quatre tailles + une pour les chemins — s'y
+ * tenir, ne pas rouvrir le nuancier ni l'échelle « en attendant ».
  */
 @theme {
+  /* Le champ sombre. */
   --color-bg: #0f1012;
   --color-surface: #16171a;
   --color-raised: #1e2024;
@@ -14,7 +17,41 @@
   --color-dim: #8f939b;
   --color-text: #e8e9ec;
 
+  /* L'accent or. Une seule couleur porteuse : action, sélection, confiance. */
+  --color-accent: #d9a441;
+  --color-accent-bright: #ecc069;
+  --color-accent-ink: #1c1608;
+
+  /* Le rouge du seul échec réel — retrait impossible, « forcer » un process. Rare. */
+  --color-danger: #d1655a;
+
+  /* Échelle fermée : méta · corps · sous-titre · titre d'écran, + mono pour les chemins. */
+  --text-meta: 0.6875rem;
+  --text-meta--line-height: 1rem;
+  --text-body: 0.8125rem;
+  --text-body--line-height: 1.2rem;
+  --text-head: 0.9375rem;
+  --text-head--line-height: 1.3rem;
+  --text-title: 1.1875rem;
+  --text-title--line-height: 1.4rem;
+  --text-mono: 0.75rem;
+  --text-mono--line-height: 1.1rem;
+
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* Battement d'un procédé vivant (scan, retrait) — l'accent qui respire. */
+  --animate-breathe: breathe 1.9s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
 }
 
 html {
@@ -22,7 +59,7 @@ html {
 }
 
 body {
-  @apply bg-bg font-sans text-text antialiased;
+  @apply bg-bg font-sans text-body text-text antialiased;
   /* Chrome d'app desktop : pas de sélection de texte par défaut, les champs la réactivent. */
   user-select: none;
   cursor: default;
@@ -34,6 +71,17 @@ textarea {
   cursor: text;
 }
 
+/* Navigation clavier : un liseré or discret, jamais au survol souris. */
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
+}
+
 ::selection {
-  background: color-mix(in srgb, var(--color-dim) 30%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
