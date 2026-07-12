@@ -46,20 +46,22 @@ exerese/
 │   ├── app.html              coquille, lang="fr", fond sombre anti-flash
 │   ├── lib/                  types.ts (miroir du contrat IPC), api.ts (invoke), format.ts (fr : octets, date, date+heure)
 │   │                         Uninstall.svelte : overlay de désinstallation (confirmer → suivre → terminé → revue)
-│   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait réservé au flux de nettoyage
+│   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait ouvert au nettoyage et au retrait forcé, jamais à l'aperçu (mode : cleanup | preview | forced)
 │   │                         History.svelte : historique des nettoyages (journal relu, cartes dépliables, annuler / ouvrir la corbeille)
-│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus)
+│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
 │   ├── capabilities/         minimales : core:default + dialog + opener
 │   ├── icons/                générées depuis assets/icon-source.png
 │   └── src/
 │       ├── lib.rs            plugins + enregistrement des commandes
-│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, list_operations, open_recycle_bin
+│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, scan_path (retrait forcé), directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, list_operations, open_recycle_bin
 │       ├── appdata.rs        disposition %APPDATA%\exerese\ (dir/local_now/slug) : snapshots, reports, operations
 │       ├── registry.rs       lecture seule du registre, vues WOW64 explicites, énumération clés + valeurs, split_display (HKEY_…\… → ruche + sous-chemin, partagé)
 │       ├── shortcuts.rs      cibles des .lnk (IShellLinkW) : start_menu_shortcuts (résolution) + all_shortcuts (instantané/scan)
 │       ├── process.rs        processus tournant depuis un dossier (Toolhelp + QueryFullProcessImageNameW, approche winglass) + fermeture propre/forcée — nourrit la revue phase 4
+│       ├── version_info.rs   lecture du bloc VS_VERSIONINFO d'un exe (nom du produit, éditeur) — amorce l'identité du retrait forcé quand aucune clé Uninstall ne décrit le programme
+│       ├── forced.rs         retrait forcé (phase 7) : amorce un scan pour un orphelin ou un portable depuis un dossier ou un exe pointé ; refuse d'emblée une cible dangereuse (zone partagée, dossier de Windows, programme installé sain → sa désinstallation native)
 │       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 │       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
 │       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry (finders par zone), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
