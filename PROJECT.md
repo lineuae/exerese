@@ -64,8 +64,8 @@ exerese/
 │       ├── forced.rs         retrait forcé (phase 7) : amorce un scan pour un orphelin ou un portable depuis un dossier ou un exe pointé ; refuse d'emblée une cible dangereuse (zone partagée, dossier de Windows, programme installé sain → sa désinstallation native)
 │       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 │       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
-│       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry (finders par zone), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
-│       └── remove/            retrait réversible (phase 5) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), restore_point (SRSetRestorePoint), journal (manifeste+.reg), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history)
+│       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry/system (finders par zone ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
+│       └── remove/            retrait réversible (phase 5+) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), system (services SCM + tâches ; définition journalisée puis suppression API, sans corbeille), restore_point (SRSetRestorePoint), journal (manifeste + .reg + défs système), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history)
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
 ```
@@ -142,8 +142,12 @@ Registre :
   dans l'UI, purement cosmétique
 
 Objets système — **uniquement via leur API officielle, jamais le registre
-brut** : services (SCM), tâches planifiées (ITaskService), règles de pare-feu
-(INetFwPolicy2).
+brut**, et **seulement liés au dossier d'installation** (binaire du service /
+action de la tâche dedans ; jamais une ressemblance de nom). Services (SCM) et
+tâches planifiées (planificateur) livrés en phase 7 ; règles de pare-feu
+(INetFwPolicy2) reportées (leur énumération passe par IEnumVARIANT, non exposé
+par `windows` 0.61). Pas de corbeille possible : définition journalisée d'abord,
+retrait définitif ensuite, jamais présélectionné, annulation non automatique.
 
 Hors périmètre v1 : drivers, enregistrements COM/extensions du shell, profils
 des autres utilisateurs.
