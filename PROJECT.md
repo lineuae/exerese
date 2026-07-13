@@ -38,6 +38,7 @@ comment travailler ; TODO.md décrit quoi faire et où on en est.
 ```
 exerese/
 ├── PROJECT.md / TODO.md      ← ce guide + le plan de construction
+├── README.md / LICENSE       présentation publique (fr) + MIT ; note SmartScreen/Defender
 ├── package.json              npm ; scripts dev/build/check/tauri
 ├── svelte.config.js          adapter-static, fallback index.html (SPA)
 ├── vite.config.js            port 1420 fixe, src-tauri ignoré
@@ -51,7 +52,7 @@ exerese/
 │   │                         Settings.svelte : réglages (overlay depuis l'engrenage) — point de restauration par défaut, analyse des traces, accès aux journaux
 │   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé ; Historique et Réglages (engrenage) dans l'en-tête
 ├── src-tauri/
-│   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
+│   ├── tauri.conf.json       fenêtre unique, CSP stricte, bundle NSIS par-utilisateur (éditeur / licence / URL → entrée Uninstall exemplaire, installation sans admin)
 │   ├── capabilities/         minimales : core:default + dialog + opener
 │   ├── icons/                générées depuis assets/icon-source.png
 │   └── src/
@@ -86,6 +87,11 @@ npm run check              # svelte-check
 cargo check                # (depuis src-tauri)
 npm run tauri build        # → src-tauri/target/release/ + bundle/nsis/
 ```
+
+L'installateur `bundle/nsis/exerese_<version>_x64-setup.exe` s'installe pour
+l'utilisateur courant, sans admin (l'élévation propre d'exérèse reste à la
+demande, cf. plus bas). Non signé : SmartScreen préviendra au premier lancement —
+attendu, documenté côté README, la réversibilité étant la réponse de fond.
 
 ## Toolchain (critique)
 

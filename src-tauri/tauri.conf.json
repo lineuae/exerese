@@ -27,12 +27,25 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "lineuae",
+    "copyright": "© 2026 lineuae",
+    "homepage": "https://github.com/lineuae/exerese",
+    "license": "MIT",
+    "shortDescription": "Désinstallation complète sous Windows.",
+    "longDescription": "exérèse retire un programme en entier — le désinstalleur natif d'abord, puis les résidus qu'il laisse (fichiers, registre, raccourcis, démarrage) — sans jamais toucher à ce dont Windows a besoin. Chaque suppression est justifiée par des preuves et réversible.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["French"],
+        "displayLanguageSelector": false
+      }
+    }
   }
 }
