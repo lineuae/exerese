@@ -59,9 +59,19 @@ fn scan_zone(root: &Path, ctx: &Context, out: &mut Vec<Candidate>, user_data: bo
         let low = canon(&path.to_string_lossy());
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
 
-        // Le dossier d'installation, ou un dossier qui le contient (l'éditeur,
-        // la zone) : déjà couvert, jamais proposé entier.
-        if ctx.is_install_dir(&low) || ctx.install_dir.as_deref().is_some_and(|d| under(d, &low)) {
+        // Le dossier d'installation lui-même : proposé par `find`.
+        if ctx.is_install_dir(&low) {
+            continue;
+        }
+        // Un dossier qui contient (ou contenait) l'installation — l'éditeur ou la
+        // racine du programme : jamais proposé entier tant qu'il vit, mais s'il est
+        // resté **vide** (le désinstalleur en a retiré le contenu, ou le retrait
+        // balaiera son sous-dossier) et porte le nom du programme ou de l'éditeur,
+        // c'est une coquille sûre à retirer — rien à y perdre.
+        if ctx.install_dir.as_deref().is_some_and(|d| under(d, &low)) {
+            if is_dir {
+                empty_install_root(&path, ctx, out, user_data);
+            }
             continue;
         }
 
@@ -117,6 +127,48 @@ fn descend_publisher(publisher_dir: &Path, ctx: &Context, out: &mut Vec<Candidat
             out.push(c);
         }
     }
+}
+
+/// Le dossier de premier niveau qui contenait l'installation, retrouvé vide :
+/// une coquille laissée derrière quand le dossier d'installation résolu était un
+/// sous-dossier (`VideoLAN\VLC`, `HiToolsDelivery\client`). Retenu seulement s'il
+/// est **entièrement vide** (0 entrée — jamais un dossier qui abrite encore autre
+/// chose, fût-ce le sous-dossier d'une autre app) et nommé d'après le programme
+/// ou l'éditeur. Le retrait n'a rien à y perdre, d'où la présélection.
+fn empty_install_root(path: &Path, ctx: &Context, out: &mut Vec<Candidate>, user_data: bool) {
+    let name = leaf(&path.to_string_lossy());
+    let Some(sig) = root_name_signal(&name, ctx) else {
+        return;
+    };
+    if !is_empty_dir(path) {
+        return;
+    }
+    let mut c = Candidate::new(
+        ResidueKind::Folder,
+        Category::Files,
+        path.to_string_lossy().to_string(),
+        name.clone(),
+    )
+    .signal(sig)
+    .signal(Signal::EmptyInstallRoot)
+    .compared(name);
+    if user_data {
+        c = c.at_most_doubtful();
+    }
+    out.push(c);
+}
+
+/// Le nom d'un dossier matche le programme (signal `Name`) ou, à défaut, son
+/// éditeur (`PublisherName`, pour créditer la bonne source dans la preuve).
+fn root_name_signal(name: &str, ctx: &Context) -> Option<Signal> {
+    if let Some(m) = name::match_name(&ctx.app, name) {
+        return Some(Signal::Name(m));
+    }
+    ctx.distinctive_publisher().and_then(|p| name::match_name(p, name)).map(Signal::PublisherName)
+}
+
+fn is_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
 }
 
 /// Dossiers-point à la racine du profil (`.vscode`, `.gradle`…) : données de
@@ -195,4 +247,64 @@ fn env_dir(var: &str) -> Option<PathBuf> {
 fn local_low() -> Option<PathBuf> {
     let appdata = std::env::var("APPDATA").ok()?;
     Path::new(&appdata).parent().map(|p| p.join("LocalLow")).filter(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{Confidence, ScanSeed};
+
+    fn seed_for(root: &Path) -> ScanSeed {
+        ScanSeed {
+            name: root.file_name().unwrap().to_string_lossy().into_owned(),
+            publisher: None,
+            // Le dossier d'installation résolu était un sous-dossier, aujourd'hui
+            // disparu (le désinstalleur l'a vidé) : c'est le cas de Gap 1.
+            install_dir: Some(root.join("client").to_string_lossy().into_owned()),
+            registry_key: None,
+            executables: Vec::new(),
+            captured_shortcuts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn propose_le_dossier_racine_reste_vide() {
+        let _serial = crate::testlock::serial();
+        let root = env_dir("LOCALAPPDATA").expect("LOCALAPPDATA").join(format!("ExereseGap1Vide-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap(); // vide
+
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let report = crate::scan::run(&seed_for(&root), &inventory);
+        let root_s = root.to_string_lossy().to_string();
+        let outcome = report
+            .residues
+            .iter()
+            .find(|r| r.path.eq_ignore_ascii_case(&root_s))
+            .map(|r| (r.confidence, r.protected.is_none(), r.evidence.clone()));
+
+        std::fs::remove_dir_all(&root).ok();
+
+        let (confidence, unprotected, evidence) = outcome.expect("le dossier racine vide doit être proposé");
+        assert_eq!(confidence, Confidence::TresSur, "nom + coquille vide");
+        assert!(unprotected);
+        assert!(evidence.iter().any(|e| e.contains("resté vide")), "preuve : {evidence:?}");
+    }
+
+    #[test]
+    fn ne_propose_jamais_un_dossier_racine_non_vide() {
+        let _serial = crate::testlock::serial();
+        let root = env_dir("LOCALAPPDATA").expect("LOCALAPPDATA").join(format!("ExereseGap1Plein-{}", std::process::id()));
+        let other = root.join("une-autre-app");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("keep.bin"), b"x").unwrap(); // abrite encore quelque chose
+
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let report = crate::scan::run(&seed_for(&root), &inventory);
+        let root_s = root.to_string_lossy().to_string();
+        let proposed = report.residues.iter().any(|r| r.path.eq_ignore_ascii_case(&root_s));
+
+        std::fs::remove_dir_all(&root).ok();
+
+        assert!(!proposed, "un dossier qui abrite encore autre chose ne doit jamais être proposé entier");
+    }
 }

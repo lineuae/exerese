@@ -11,6 +11,10 @@ use super::{Category, Confidence, Residue, ResidueKind, ScanSeed};
 
 const IS_INSTALL_DIR: i32 = 120;
 const INSIDE_INSTALL_DIR: i32 = 100;
+// Le dossier de premier niveau qui contenait l'installation, retrouvé vide : très
+// proche du dossier d'installation lui-même, et sans le moindre risque (rien à y
+// perdre). Combiné au nom, il présélectionne.
+const EMPTY_INSTALL_ROOT: i32 = 80;
 const UNINSTALL_KEY: i32 = 100;
 const VALUE_INTO_DIR: i32 = 90;
 const SHORTCUT_INTO_DIR: i32 = 90;
@@ -86,6 +90,9 @@ impl Context {
 pub enum Signal {
     IsInstallDir,
     InsideInstallDir,
+    /// Le dossier de premier niveau du programme (celui qui contenait le dossier
+    /// d'installation), retrouvé **vide** : coquille laissée par la désinstallation.
+    EmptyInstallRoot,
     ValueIntoDir,
     ShortcutIntoDir,
     InSnapshot,
@@ -119,6 +126,7 @@ impl Signal {
         match self {
             Signal::IsInstallDir => IS_INSTALL_DIR,
             Signal::InsideInstallDir => INSIDE_INSTALL_DIR,
+            Signal::EmptyInstallRoot => EMPTY_INSTALL_ROOT,
             Signal::ValueIntoDir => VALUE_INTO_DIR,
             Signal::ShortcutIntoDir => SHORTCUT_INTO_DIR,
             Signal::InSnapshot => IN_SNAPSHOT,
@@ -138,6 +146,9 @@ impl Signal {
                 "Le dossier d'installation lui-même, laissé par le désinstalleur.".into()
             }
             Signal::InsideInstallDir => "Situé dans le dossier d'installation.".into(),
+            Signal::EmptyInstallRoot => {
+                "Dossier du programme resté vide après la désinstallation.".into()
+            }
             Signal::ValueIntoDir => "Renvoie vers le dossier d'installation.".into(),
             Signal::ShortcutIntoDir => "Raccourci vers le dossier d'installation.".into(),
             Signal::InSnapshot => "Déjà relevé avant la désinstallation.".into(),

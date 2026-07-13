@@ -338,24 +338,34 @@ fn sweep_empty_parents_collect(
     guard: &Guard,
     recycler: &files::Recycler,
 ) -> Vec<ItemOutcome> {
-    let mut parents: BTreeSet<String> = BTreeSet::new();
-    for oc in items {
-        if oc.status == ItemStatus::Recycled && oc.kind == ResidueKind::Folder {
-            if let Some(parent) = Path::new(&oc.path).parent() {
-                parents.insert(parent.to_string_lossy().to_string());
-            }
-        }
-    }
+    // On part des parents des dossiers recyclés, puis on **remonte** : retirer un
+    // sous-dossier peut vider son parent, qui peut à son tour vider le sien
+    // (`…\VideoLAN\VLC` retiré → `…\VideoLAN` vide → balayé). On ne recycle qu'un
+    // dossier réellement vide (0 entrée, jamais un dossier qui abrite encore autre
+    // chose) et jamais une racine de zone (la garde la refuse) : le balayage
+    // s'arrête donc de lui-même à `Program Files`, `%TEMP%`, etc.
+    let mut frontier: BTreeSet<String> = items
+        .iter()
+        .filter(|oc| oc.status == ItemStatus::Recycled && oc.kind == ResidueKind::Folder)
+        .filter_map(|oc| Path::new(&oc.path).parent().map(|p| p.to_string_lossy().to_string()))
+        .collect();
     let mut extra = Vec::new();
-    for parent in parents {
-        if guard.forbidden(ResidueKind::Folder, &parent) || !is_empty_dir(&parent) {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    while let Some(dir) = frontier.pop_first() {
+        if !seen.insert(dir.to_lowercase()) {
             continue;
         }
-        if recycler.recycle(&parent).is_ok() {
+        if guard.forbidden(ResidueKind::Folder, &dir) || !is_empty_dir(&dir) {
+            continue;
+        }
+        if recycler.recycle(&dir).is_ok() {
+            if let Some(parent) = Path::new(&dir).parent() {
+                frontier.insert(parent.to_string_lossy().to_string());
+            }
             extra.push(ItemOutcome {
                 kind: ResidueKind::Folder,
                 category: Category::Files,
-                path: parent,
+                path: dir,
                 label: "Dossier d'éditeur devenu vide".into(),
                 value_name: None,
                 status: ItemStatus::Recycled,
