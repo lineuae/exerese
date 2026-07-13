@@ -2,12 +2,20 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
+/// La racine `%APPDATA%\exerese`, créée au besoin — pour les fichiers qui vivent
+/// à la racine (réglages, état de fenêtre) plutôt que dans un sous-dossier.
+pub fn base() -> Result<PathBuf, String> {
+    let root = std::env::var("APPDATA").map_err(|_| "APPDATA introuvable.".to_string())?;
+    let dir = Path::new(&root).join("exerese");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
 /// Un sous-dossier de `%APPDATA%\exerese`, créé au besoin. C'est là que vivent
 /// les instantanés (phase 2), les rapports de scan (phase 3) et les journaux
 /// d'opération (phase 5) — un seul endroit qui décide de la disposition.
 pub fn dir(sub: &str) -> Result<PathBuf, String> {
-    let base = std::env::var("APPDATA").map_err(|_| "APPDATA introuvable.".to_string())?;
-    let dir = Path::new(&base).join("exerese").join(sub);
+    let dir = base()?.join(sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

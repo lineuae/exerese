@@ -7,6 +7,7 @@ import type {
   RemovalRequest,
   RunningProcess,
   ScanReport,
+  Settings,
   UndoOutcome,
   UninstallSnapshot,
   UninstallStart,
@@ -90,4 +91,18 @@ export function listOperations(): Promise<OperationRecord[]> {
 /** Ouvre la corbeille — repli honnête quand la restauration auto n'est pas sûre. */
 export function openRecycleBin(): Promise<void> {
   return invoke("open_recycle_bin");
+}
+
+/** Préférences persistées (point de restauration par défaut, analyse des traces). */
+export function getSettings(): Promise<Settings> {
+  return invoke("get_settings");
+}
+
+export function setSettings(settings: Settings): Promise<void> {
+  return invoke("set_settings", { settings });
+}
+
+/** Ouvre le dossier des journaux de diagnostic dans l'Explorateur. */
+export function openLogsDir(): Promise<void> {
+  return invoke("open_logs_dir");
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::{w, PCWSTR};
@@ -12,8 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use crate::inventory::{self, icons, Inventory};
 use crate::process::{self, RunningProcess};
 use crate::registry::HKEY_CURRENT_USER;
-use crate::remove::{self, OperationRecord, RemovalRequest, UndoOutcome};
-use crate::scan::{self, ScanReport, ScanSeed};
+use crate::remove::{self, ItemStatus, OperationRecord, RemovalRequest, UndoOutcome};
+use crate::scan::{self, Category, ScanReport, ScanSeed};
+use crate::settings;
 use crate::uninstall::{self, RemovalProbe, UninstallRequest, UninstallSnapshot, UninstallStart};
 
 #[tauri::command]
@@ -61,7 +63,7 @@ pub async fn scan_path(path: String) -> Result<ScanReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let inventory = inventory::collect()?;
         let seed = crate::forced::seed_from_path(&path, &inventory)?;
-        let report = scan::run(&seed, &inventory);
+        let report = tailor(scan::run(&seed, &inventory));
         let _ = scan::persist(&report);
         Ok(report)
     })
@@ -72,12 +74,22 @@ pub async fn scan_path(path: String) -> Result<ScanReport, String> {
 async fn scan_from(seed: ScanSeed) -> Result<ScanReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let inventory = inventory::collect()?;
-        let report = scan::run(&seed, &inventory);
+        let report = tailor(scan::run(&seed, &inventory));
         let _ = scan::persist(&report);
         Ok(report)
     })
     .await
     .map_err(|e| format!("Scan interrompu : {e}"))?
+}
+
+/// Applique les préférences au rapport avant persistance et affichage. Le moteur
+/// reste pur et trouve tout ; c'est ici, à la frontière, que le choix utilisateur
+/// « ne pas montrer les traces cosmétiques » s'exerce — jamais dans le scoring.
+fn tailor(mut report: ScanReport) -> ScanReport {
+    if !settings::load().scan_traces {
+        report.residues.retain(|r| r.category != Category::Traces);
+    }
+    report
 }
 
 /// Taille récupérable d'un fichier ou d'un dossier, à la demande : les dossiers
@@ -109,16 +121,46 @@ pub async fn close_process(pid: u32, force: bool) -> Result<(), String> {
 /// corbeille / suppression, journal. Renvoie l'opération journalisée.
 #[tauri::command]
 pub async fn perform_removal(request: RemovalRequest) -> Result<OperationRecord, String> {
-    tauri::async_runtime::spawn_blocking(move || remove::perform(request))
+    let outcome = tauri::async_runtime::spawn_blocking(move || remove::perform(request))
         .await
-        .map_err(|e| format!("Retrait interrompu : {e}"))?
+        .map_err(|e| format!("Retrait interrompu : {e}"))?;
+    match &outcome {
+        Ok(op) => crate::log::line(&format!("Retrait {}", removal_summary(op))),
+        Err(e) => crate::log::line(&format!("Retrait en échec : {e}")),
+    }
+    outcome
+}
+
+/// Résumé d'une opération pour le journal de diagnostic : combien retirés, en
+/// attente d'élévation, échoués, ignorés — la vue d'ensemble, les détails item
+/// par item restant dans le manifeste d'opération.
+fn removal_summary(op: &OperationRecord) -> String {
+    let (mut done, mut pending, mut failed, mut skipped) = (0, 0, 0, 0);
+    for item in &op.items {
+        match &item.status {
+            ItemStatus::Recycled | ItemStatus::Removed => done += 1,
+            ItemStatus::NeedsElevation => pending += 1,
+            ItemStatus::Failed(_) => failed += 1,
+            ItemStatus::Skipped(_) | ItemStatus::Refused(_) => skipped += 1,
+        }
+    }
+    format!(
+        "« {} » [{}] : {done} retiré(s), {pending} en attente, {failed} échec(s), {skipped} ignoré(s)",
+        op.target.name, op.id
+    )
 }
 
 #[tauri::command]
 pub async fn undo_operation(operation_id: String) -> Result<UndoOutcome, String> {
-    tauri::async_runtime::spawn_blocking(move || remove::undo(operation_id))
+    let id = operation_id.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || remove::undo(operation_id))
         .await
-        .map_err(|e| format!("Annulation interrompue : {e}"))?
+        .map_err(|e| format!("Annulation interrompue : {e}"))?;
+    match &outcome {
+        Ok(u) => crate::log::line(&format!("Annulation [{id}] : {}", u.note)),
+        Err(e) => crate::log::line(&format!("Annulation en échec [{id}] : {e}")),
+    }
+    outcome
 }
 
 /// Reprend en administrateur les items en zone machine d'une opération (phase 5,
@@ -126,9 +168,15 @@ pub async fn undo_operation(operation_id: String) -> Result<UndoOutcome, String>
 /// du journal réécrit. Bloque le temps de la relance — d'où `spawn_blocking`.
 #[tauri::command]
 pub async fn elevate_operation(operation_id: String) -> Result<OperationRecord, String> {
-    tauri::async_runtime::spawn_blocking(move || remove::elevate_operation(operation_id))
+    let id = operation_id.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || remove::elevate_operation(operation_id))
         .await
-        .map_err(|e| format!("Élévation interrompue : {e}"))?
+        .map_err(|e| format!("Élévation interrompue : {e}"))?;
+    match &outcome {
+        Ok(op) => crate::log::line(&format!("Élévation {}", removal_summary(op))),
+        Err(e) => crate::log::line(&format!("Élévation en échec [{id}] : {e}")),
+    }
+    outcome
 }
 
 #[tauri::command]
@@ -148,6 +196,26 @@ pub async fn open_recycle_bin() -> Result<(), String> {
         };
         if launched.0 as isize <= 32 {
             Err("La corbeille n'a pas pu être ouverte.".to_string())
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("Ouverture interrompue : {e}"))?
+}
+
+/// Ouvre le dossier des journaux de diagnostic dans l'Explorateur — le point
+/// d'accès depuis les réglages.
+#[tauri::command]
+pub async fn open_logs_dir() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = crate::log::dir()?;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let launched = unsafe {
+            ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL)
+        };
+        if launched.0 as isize <= 32 {
+            Err("Le dossier des journaux n'a pas pu être ouvert.".to_string())
         } else {
             Ok(())
         }

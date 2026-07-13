@@ -172,3 +172,10 @@ export interface RunningProcess {
   name: string;
   exePath: string;
 }
+
+export interface Settings {
+  /** Cocher d'avance le point de restauration dans la confirmation de retrait. */
+  restorePointDefault: boolean;
+  /** Inclure la catégorie cosmétique « traces d'exécution » dans les analyses. */
+  scanTraces: boolean;
+}

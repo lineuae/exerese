@@ -2,13 +2,16 @@ mod appdata;
 mod commands;
 mod forced;
 mod inventory;
+mod log;
 mod process;
 mod registry;
 mod remove;
 mod scan;
+mod settings;
 mod shortcuts;
 mod uninstall;
 mod version_info;
+mod window_state;
 
 use tauri::Manager;
 
@@ -30,6 +33,23 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(window_state::Tracker::default())
+        .setup(|app| {
+            log::line(&format!("exérèse {} démarré", env!("CARGO_PKG_VERSION")));
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window);
+                // Tenir les bornes à jour au fil des déplacements / redimensionnements ;
+                // l'écriture disque, elle, n'arrive qu'à la fermeture (cf. RunEvent).
+                let tracker = app.state::<window_state::Tracker>().inner().clone();
+                let watched = window.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
+                        window_state::track(&watched, &tracker);
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_programs,
             commands::load_icons,
@@ -47,9 +67,17 @@ pub fn run() {
             commands::elevate_operation,
             commands::list_operations,
             commands::open_recycle_bin,
+            commands::open_logs_dir,
+            settings::get_settings,
+            settings::set_settings,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("erreur au lancement d'exérèse")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                window_state::persist(app.state::<window_state::Tracker>().inner());
+            }
+        });
 }
 
 /// Extrait le dossier d'opération de `--elevated-op <dossier>` s'il est présent.

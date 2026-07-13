@@ -16,6 +16,7 @@
   import Review from "$lib/Review.svelte";
   import Uninstall from "$lib/Uninstall.svelte";
   import History from "$lib/History.svelte";
+  import Settings from "$lib/Settings.svelte";
 
   let programs = $state<Program[]>([]);
   let warnings = $state<string[]>([]);
@@ -33,6 +34,7 @@
   let review = $state<{ report: ScanReport; mode: ReviewMode } | null>(null);
   let scanning = $state<string | null>(null);
   let showHistory = $state(false);
+  let showSettings = $state(false);
   let forcedMenu = $state(false);
   let forcedError = $state("");
   let notice = $state("");
@@ -228,7 +230,7 @@
       forcedMenu = false;
     } else if (forcedError) {
       forcedError = "";
-    } else if (!removing && !review && !scanning && !showHistory) {
+    } else if (!removing && !review && !scanning && !showHistory && !showSettings) {
       selectedId = null;
     }
   }}
@@ -304,6 +306,14 @@
       >
         {@render clock()}
         Historique
+      </button>
+      <button
+        onclick={() => (showSettings = true)}
+        class="rounded-md p-2 text-dim hover:bg-raised hover:text-text"
+        title="Réglages"
+        aria-label="Réglages"
+      >
+        {@render gear()}
       </button>
       <button
         onclick={refresh}
@@ -621,6 +631,10 @@
   <History onClose={() => (showHistory = false)} />
 {/if}
 
+{#if showSettings}
+  <Settings onClose={() => (showSettings = false)} />
+{/if}
+
 {#if scanning}
   <div class="fixed inset-0 z-30 flex items-center justify-center bg-bg/85">
     <div class="flex items-center gap-3 text-dim">
@@ -671,6 +685,16 @@
   <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4">
     <circle cx="8" cy="8" r="5.5" />
     <path d="M8 1.5v2.2M8 12.3v2.2M1.5 8h2.2M12.3 8h2.2" stroke-linecap="round" />
+  </svg>
+{/snippet}
+
+{#snippet gear()}
+  <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4">
+    <circle cx="8" cy="8" r="2.1" />
+    <path
+      d="M8 1.4v1.9M8 12.7v1.9M14.6 8h-1.9M3.3 8H1.4M12.65 3.35l-1.35 1.35M4.7 11.3l-1.35 1.35M12.65 12.65l-1.35-1.35M4.7 4.7 3.35 3.35"
+      stroke-linecap="round"
+    />
   </svg>
 {/snippet}
 

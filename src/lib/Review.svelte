@@ -7,6 +7,7 @@
     closeProcess,
     directorySize,
     elevateOperation,
+    getSettings,
     openRecycleBin,
     openRegistryKey,
     performRemoval,
@@ -87,6 +88,8 @@
   let confirming = $state(false);
   let removalPhase = $state<"confirm" | "working" | "done">("confirm");
   let restorePoint = $state(false);
+  // Défaut piloté par les réglages ; chargé au montage, réappliqué à chaque reset.
+  let restorePointDefault = $state(false);
   let result = $state<OperationRecord | null>(null);
   let undoResult = $state<UndoOutcome | null>(null);
   let undoing = $state(false);
@@ -282,7 +285,7 @@
   function closeConfirm() {
     confirming = false;
     removalPhase = "confirm";
-    restorePoint = false;
+    restorePoint = restorePointDefault;
     result = null;
     undoResult = null;
     elevateError = "";
@@ -291,6 +294,12 @@
   onMount(() => {
     measureSizes();
     refreshProcesses();
+    getSettings()
+      .then((s) => {
+        restorePointDefault = s.restorePointDefault;
+        restorePoint = restorePointDefault;
+      })
+      .catch(() => {});
   });
 </script>
 

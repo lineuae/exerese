@@ -48,15 +48,19 @@ exerese/
 │   │                         Uninstall.svelte : overlay de désinstallation (confirmer → suivre → terminé → revue)
 │   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait ouvert au nettoyage et au retrait forcé, jamais à l'aperçu (mode : cleanup | preview | forced)
 │   │                         History.svelte : historique des nettoyages (journal relu, cartes dépliables, annuler / ouvrir la corbeille)
-│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé
+│   │                         Settings.svelte : réglages (overlay depuis l'engrenage) — point de restauration par défaut, analyse des traces, accès aux journaux
+│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé ; Historique et Réglages (engrenage) dans l'en-tête
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, NSIS
 │   ├── capabilities/         minimales : core:default + dialog + opener
 │   ├── icons/                générées depuis assets/icon-source.png
 │   └── src/
-│       ├── lib.rs            plugins + enregistrement des commandes
-│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, scan_path (retrait forcé), directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, elevate_operation (reprise en administrateur), list_operations, open_recycle_bin
-│       ├── appdata.rs        disposition %APPDATA%\exerese\ (dir/local_now/slug) : snapshots, reports, operations
+│       ├── lib.rs            plugins, setup (restauration de l'état de fenêtre + journal de lancement), enregistrement des commandes, persistance de fenêtre à la fermeture, branche headless --elevated-op
+│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, scan_path (retrait forcé), directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, elevate_operation (reprise en administrateur), list_operations, open_recycle_bin, open_logs_dir
+│       ├── appdata.rs        disposition %APPDATA%\exerese\ (base/dir/local_now/slug) : snapshots, reports, operations, logs ; settings.json et window.json à la racine
+│       ├── settings.rs       préférences (settings.json) : point de restauration par défaut, analyse des traces ; get_settings/set_settings
+│       ├── log.rs            journal de diagnostic append-only (…\logs\, un fichier/jour), best-effort — distinct des journaux d'opération (annulation)
+│       ├── window_state.rs   géométrie fenêtre (window.json) : bornes normales via événements, position validée sur les écrans présents, écrite à la fermeture
 │       ├── registry.rs       lecture seule du registre, vues WOW64 explicites, énumération clés + valeurs, split_display (HKEY_…\… → ruche + sous-chemin, partagé)
 │       ├── shortcuts.rs      cibles des .lnk (IShellLinkW) : start_menu_shortcuts (résolution) + all_shortcuts (instantané/scan)
 │       ├── process.rs        processus tournant depuis un dossier (Toolhelp + QueryFullProcessImageNameW, approche winglass) + fermeture propre/forcée — nourrit la revue phase 4
