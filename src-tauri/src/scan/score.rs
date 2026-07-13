@@ -93,10 +93,25 @@ pub enum Signal {
     ExeName,
     PublisherFolder,
     Name(NameMatch),
+    /// Le candidat est nommé d'après l'éditeur, pas le programme (`VideoLAN.…`) :
+    /// même poids qu'un nom, mais la preuve crédite l'éditeur, pas l'app.
+    PublisherName(NameMatch),
     Rival(String),
     /// Objet système ; porte sa propre preuve (le finder connaît le type et le
     /// binaire), affichée telle quelle par la revue.
     SystemObject(String),
+    /// Association enregistrée (ProgID, type de fichier, protocole URL) : porte sa
+    /// preuve descriptive et **aucun poids**. La confiance vient du nom et du
+    /// renvoi au dossier — jamais du seul fait d'exister sous `Classes`.
+    Association(String),
+}
+
+fn name_weight(m: &NameMatch) -> i32 {
+    match m {
+        NameMatch::Exact => NAME_EXACT,
+        NameMatch::Contains => NAME_CONTAINS,
+        NameMatch::Close(sim) => (sim * NAME_CLOSE_MAX) as i32,
+    }
 }
 
 impl Signal {
@@ -110,11 +125,10 @@ impl Signal {
             Signal::UninstallKey => UNINSTALL_KEY,
             Signal::ExeName => EXE_NAME,
             Signal::PublisherFolder => PUBLISHER_FOLDER,
-            Signal::Name(NameMatch::Exact) => NAME_EXACT,
-            Signal::Name(NameMatch::Contains) => NAME_CONTAINS,
-            Signal::Name(NameMatch::Close(sim)) => (sim * NAME_CLOSE_MAX) as i32,
+            Signal::Name(m) | Signal::PublisherName(m) => name_weight(m),
             Signal::Rival(_) => RIVAL_PENALTY,
             Signal::SystemObject(_) => SYSTEM_OBJECT,
+            Signal::Association(_) => 0,
         }
     }
 
@@ -138,10 +152,19 @@ impl Signal {
             Signal::Name(NameMatch::Close(_)) => {
                 format!("Nom très proche de « {} ».", ctx.name_raw)
             }
+            Signal::PublisherName(m) => {
+                let publisher = ctx.publisher_raw.as_deref().unwrap_or("l'éditeur");
+                match m {
+                    NameMatch::Exact => format!("Nom repris de l'éditeur « {publisher} »."),
+                    NameMatch::Contains => format!("Nom dérivé de l'éditeur « {publisher} »."),
+                    NameMatch::Close(_) => format!("Nom proche de l'éditeur « {publisher} »."),
+                }
+            }
             Signal::Rival(other) => {
                 format!("À vérifier : proche d'un autre programme installé, « {other} ».")
             }
             Signal::SystemObject(evidence) => evidence.clone(),
+            Signal::Association(evidence) => evidence.clone(),
         }
     }
 }

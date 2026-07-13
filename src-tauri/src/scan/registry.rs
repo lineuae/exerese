@@ -19,6 +19,7 @@ pub fn find(ctx: &Context, out: &mut Vec<Candidate>) {
     orphan_uninstall_key(ctx, out);
     software_keys(ctx, out);
     app_paths(ctx, out);
+    associations(ctx, out);
     startup(ctx, out);
 }
 
@@ -142,6 +143,143 @@ fn startup(ctx: &Context, out: &mut Vec<Candidate>) {
             }
         }
     }
+}
+
+/// Associations enregistrées sous `SOFTWARE\Classes` : ProgID (types de
+/// fichiers), protocoles URL (`hitools-delivery://`), fiches `Applications\<exe>`.
+/// C'est la zone la plus dense et la plus partagée du registre — la barre de
+/// sûreté y est donc haute. On ignore toute extension `.mp4` (partagée : jamais
+/// la clé elle-même) et tout conteneur système ou COM (hors périmètre v1), et on
+/// ne retient qu'une clé **nommée d'après le programme ou son éditeur** (exact ou
+/// sous-chaîne, jamais du flou ici), ou **dont la commande d'ouverture renvoie
+/// dans le dossier d'installation** — ce dernier lien étant le seul assez fort
+/// pour présélectionner (Très sûr) ; un simple nom reste à revoir.
+fn associations(ctx: &Context, out: &mut Vec<Candidate>) {
+    for (root, view, sub, display) in association_hives() {
+        let Some(classes) = Key::open(root, sub, view) else {
+            continue;
+        };
+        for entry in classes.subkey_names() {
+            if is_shared_or_system(&entry) {
+                continue;
+            }
+            let Some(key) = classes.open_sub(&entry) else {
+                continue;
+            };
+            if let Some(c) = class_candidate(ctx, &key, &entry, &format!(r"{display}\{entry}")) {
+                out.push(c);
+            }
+        }
+        registered_applications(ctx, &classes, display, out);
+    }
+}
+
+/// Un ProgID ou un protocole : retenu s'il matche le nom / l'éditeur, ou si sa
+/// commande d'ouverture (ou son icône) renvoie dans le dossier d'installation.
+fn class_candidate(ctx: &Context, key: &Key, name_: &str, path: &str) -> Option<Candidate> {
+    let name_match = class_match(ctx, name_);
+    let into_dir = opens_into_dir(key, ctx);
+    if name_match.is_none() && !into_dir {
+        return None;
+    }
+    let desc = if key.raw_value("URL Protocol").is_some() {
+        format!("Protocole URL « {name_}:// » enregistré par le programme.")
+    } else {
+        "Type de fichier ou ProgID enregistré par le programme.".to_string()
+    };
+    let mut c = Candidate::new(ResidueKind::RegistryKey, Category::Registry, path.to_string(), name_.to_string())
+        .signal(Signal::Association(desc))
+        .compared(name_.to_string());
+    if into_dir {
+        c = c.signal(Signal::ValueIntoDir);
+    }
+    if let Some(sig) = name_match {
+        c = c.signal(sig);
+    }
+    Some(c)
+}
+
+/// `Classes\Applications\<exe>` : la fiche par-exécutable (menu « Ouvrir avec »).
+fn registered_applications(ctx: &Context, classes: &Key, display: &str, out: &mut Vec<Candidate>) {
+    if ctx.exe_names.is_empty() {
+        return;
+    }
+    let Some(apps) = classes.open_sub("Applications") else {
+        return;
+    };
+    let present = apps.subkey_names();
+    for exe in &ctx.exe_names {
+        let Some(actual) = present.iter().find(|n| n.eq_ignore_ascii_case(exe)) else {
+            continue;
+        };
+        let mut c = Candidate::new(
+            ResidueKind::RegistryKey,
+            Category::Registry,
+            format!(r"{display}\Applications\{actual}"),
+            actual.clone(),
+        )
+        .signal(Signal::Association("Fiche « Ouvrir avec » de l'exécutable du programme.".into()))
+        .signal(Signal::ExeName);
+        if apps.open_sub(actual).is_some_and(|k| opens_into_dir(&k, ctx)) {
+            c = c.signal(Signal::ValueIntoDir);
+        }
+        out.push(c);
+    }
+}
+
+/// Le nom d'une clé de `Classes` matche le programme (signal `Name`) ou, à
+/// défaut, son éditeur (`PublisherName`, pour créditer la bonne source dans la
+/// preuve). Dans cette zone surchargée le flou (Close) est refusé : seuls
+/// l'exact et la sous-chaîne comptent.
+fn class_match(ctx: &Context, candidate: &str) -> Option<Signal> {
+    if let Some(m) = strong(name::match_name(&ctx.app, candidate)) {
+        return Some(Signal::Name(m));
+    }
+    ctx.distinctive_publisher()
+        .and_then(|p| strong(name::match_name(p, candidate)))
+        .map(Signal::PublisherName)
+}
+
+fn strong(m: Option<name::NameMatch>) -> Option<name::NameMatch> {
+    m.filter(|m| matches!(m, name::NameMatch::Exact | name::NameMatch::Contains))
+}
+
+/// La commande `shell\open\command` ou l'icône `DefaultIcon` d'une classe
+/// renvoie-t-elle un exécutable du dossier d'installation ? C'est le lien fort
+/// qui rattache un ProgID / protocole au programme retiré.
+fn opens_into_dir(key: &Key, ctx: &Context) -> bool {
+    if ctx.install_dir.is_none() {
+        return false;
+    }
+    if let Some(cmd) = key.open_sub(r"shell\open\command").and_then(|k| k.string("")) {
+        if parse_command_exe(&cmd).is_some_and(|exe| ctx.inside_install_dir(&canon(&exe))) {
+            return true;
+        }
+    }
+    if let Some(icon) = key.open_sub("DefaultIcon").and_then(|k| k.string("")) {
+        let file = icon.rsplit_once(',').map_or(icon.as_str(), |(p, _)| p);
+        if ctx.inside_install_dir(&canon(file.trim().trim_matches('"'))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extensions de fichiers (partagées — jamais la clé elle-même), conteneurs
+/// système et enregistrements COM (hors périmètre v1) : on ne les propose pas.
+fn is_shared_or_system(name: &str) -> bool {
+    if name.starts_with('.') || name.starts_with('*') {
+        return true;
+    }
+    const SKIP: &[&str] = &[
+        "clsid", "interface", "typelib", "appid", "record", "wow6432node",
+        "applications", "local settings", "installer", "mime", "mediafoundation",
+        "systemfileassociations", "unknown", "folder", "directory", "drive",
+        "allfilesystemobjects", "desktopbackground", "libraryfolder",
+        "networkexplorerfolder",
+    ];
+    let low = name.to_lowercase();
+    SKIP.contains(&low.as_str())
 }
 
 pub fn find_traces(ctx: &Context, out: &mut Vec<Candidate>) {
@@ -281,4 +419,126 @@ fn run_hives() -> [(HKEY, View, &'static str); 3] {
         (HKEY_LOCAL_MACHINE, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion"),
         (HKEY_CURRENT_USER, View::Default, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion"),
     ]
+}
+
+/// Les vues de `…\Classes`. Le sous-chemin ouvert et le chemin d'affichage sont
+/// **identiques et littéraux** (`WOW6432Node\Classes` en toutes lettres, en vue
+/// 64 bits) : les ProgID et protocoles ne sont pas redirigés par WOW64, donc lire
+/// le chemin exact évite les pièges de reflet et vise la clé physique qu'on
+/// retirera.
+fn association_hives() -> [(HKEY, View, &'static str, &'static str); 3] {
+    [
+        (HKEY_LOCAL_MACHINE, View::Force64, r"SOFTWARE\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"),
+        (HKEY_LOCAL_MACHINE, View::Force64, r"SOFTWARE\WOW6432Node\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes"),
+        (HKEY_CURRENT_USER, View::Default, r"Software\Classes", r"HKEY_CURRENT_USER\SOFTWARE\Classes"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{Confidence, ScanSeed};
+    use std::iter::once;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    #[test]
+    fn is_shared_or_system_ecarte_extensions_conteneurs_et_com() {
+        for shared in [".mp4", ".exe", "*", "CLSID", "clsid", "Interface", "Applications", "WOW6432Node"] {
+            assert!(is_shared_or_system(shared), "{shared} devrait être écarté");
+        }
+        for owned in ["VideoLAN.VLCPlugin.2", "hitools-delivery", "7-Zip.zip", "OBSStudio.1"] {
+            assert!(!is_shared_or_system(owned), "{owned} ne devrait pas être écarté");
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(once(0)).collect()
+    }
+
+    fn create(subkey: &str) -> HKEY {
+        let w = wide(subkey);
+        let mut handle = HKEY::default();
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(w.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut handle,
+                None,
+            )
+        };
+        assert!(!status.is_err(), "création de la clé de test {subkey}");
+        handle
+    }
+
+    fn set(key: HKEY, name: PCWSTR, value: &str) {
+        let w = wide(value);
+        let bytes = unsafe { std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2) };
+        let status = unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(bytes)) };
+        assert!(!status.is_err(), "écriture d'une valeur de test");
+    }
+
+    /// Un vrai protocole URL fabriqué sous HKCU, dont la commande d'ouverture
+    /// lance l'exe du (faux) dossier d'installation : le scan doit le retrouver,
+    /// Très sûr, avec la preuve nommant le protocole. Sans admin, entièrement
+    /// nettoyé même en cas d'échec.
+    #[test]
+    fn trouve_un_protocole_dont_la_commande_renvoie_au_dossier() {
+        let _serial = crate::testlock::serial();
+        let dir = std::env::temp_dir().join(format!("exerese-assoc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("proto-app.exe");
+        std::fs::write(&exe, b"x").unwrap();
+
+        const KEY: &str = r"Software\Classes\ExereseAssocProto";
+        let base = create(KEY);
+        set(base, PCWSTR(wide("URL Protocol").as_ptr()), "");
+        unsafe {
+            let _ = RegCloseKey(base);
+        }
+        let command = create(&format!(r"{KEY}\shell\open\command"));
+        set(command, PCWSTR::null(), &format!("\"{}\" \"%1\"", exe.display()));
+        unsafe {
+            let _ = RegCloseKey(command);
+        }
+
+        let seed = ScanSeed {
+            name: "ExereseAssocProto".into(),
+            publisher: None,
+            install_dir: Some(dir.to_string_lossy().into_owned()),
+            registry_key: None,
+            executables: vec![exe.to_string_lossy().into_owned()],
+            captured_shortcuts: Vec::new(),
+        };
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let report = crate::scan::run(&seed, &inventory);
+        // Residue n'est pas Clone : on extrait ce qu'on vérifie avant le nettoyage.
+        let outcome = report
+            .residues
+            .iter()
+            .find(|r| r.path.eq_ignore_ascii_case(r"HKEY_CURRENT_USER\SOFTWARE\Classes\ExereseAssocProto"))
+            .map(|r| (r.confidence, r.protected.is_none(), r.evidence.clone()));
+
+        // Nettoyage avant les assertions : rien ne doit rester, même si elles échouent.
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide(KEY).as_ptr()));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+
+        let (confidence, unprotected, evidence) = outcome.expect("le protocole doit être trouvé");
+        assert_eq!(confidence, Confidence::TresSur, "nom exact + renvoi au dossier");
+        assert!(unprotected, "rien ne doit le protéger");
+        assert!(
+            evidence.iter().any(|e| e.contains("Protocole URL")),
+            "la preuve doit nommer le protocole : {evidence:?}"
+        );
+    }
 }

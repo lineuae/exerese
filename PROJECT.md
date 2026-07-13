@@ -69,7 +69,7 @@ exerese/
 │       ├── forced.rs         retrait forcé (phase 7) : amorce un scan pour un orphelin ou un portable depuis un dossier ou un exe pointé ; refuse d'emblée une cible dangereuse (zone partagée, dossier de Windows, programme installé sain → sa désinstallation native)
 │       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 │       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
-│       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry/system (finders par zone ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
+│       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry/system (finders par zone ; registry couvre Software\App, App Paths, Run, et les associations ProgID/protocoles sous Classes ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
 │       └── remove/            retrait réversible (phase 5+) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), system (services SCM + tâches ; définition journalisée puis suppression API, sans corbeille), restore_point (SRSetRestorePoint), elevate (reprise élevée : relance « runas » côté GUI + rejeu headless de la branche --elevated-op), journal (manifeste + .reg + défs système), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history ; elevate_operation ; replay_from_dir)
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
@@ -152,7 +152,13 @@ Registre :
 - `Software\<Éditeur>` sous HKCU et HKLM (+ WOW6432Node)
 - La clé `Uninstall` orpheline elle-même, `App Paths`
 - Démarrage : `…\CurrentVersion\Run`, `RunOnce`
-- Associations : ProgIDs, `OpenWithProgids`, protocoles URL (`discord://`)
+- Associations sous `Classes` (scannées) : ProgID / types de fichiers,
+  protocoles URL (`discord://`, `hitools-delivery://`), fiches
+  `Applications\<exe>`. Zone partagée : jamais une extension `.mp4` ni un
+  conteneur système/COM ; on retient une clé nommée d'après le programme ou
+  l'éditeur (exact/sous-chaîne, pas de flou) ou dont la commande d'ouverture
+  renvoie dans le dossier d'installation (seul lien qui présélectionne). Restent
+  à faire : les valeurs `OpenWithProgids` sous `.ext`, et le CLSID/COM (hors v1)
 - Traces d'exécution : MuiCache, UserAssist, AppCompatFlags — catégorie à part
   dans l'UI, purement cosmétique
 
