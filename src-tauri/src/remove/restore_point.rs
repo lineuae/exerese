@@ -15,6 +15,11 @@ const APPLICATION_UNINSTALL: RESTOREPOINTINFO_TYPE = RESTOREPOINTINFO_TYPE(1);
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_SERVICE_DISABLED: u32 = 1058;
 
+/// Le motif exact noté au journal quand le point a été demandé mais refusé faute
+/// de droits — le seul cas qu'une reprise élevée peut encore honorer (source
+/// unique, relue par `remove::elevate`).
+pub const ACCESS_DENIED_REASON: &str = "droits administrateur requis";
+
 pub enum RestorePoint {
     /// Ouvert : garde le numéro de séquence pour le refermer après coup.
     Created(i64),
@@ -59,7 +64,7 @@ pub fn end(sequence: i64) {
 
 fn reason(status: u32) -> String {
     match status {
-        ERROR_ACCESS_DENIED => "droits administrateur requis".into(),
+        ERROR_ACCESS_DENIED => ACCESS_DENIED_REASON.into(),
         ERROR_SERVICE_DISABLED => "protection système désactivée".into(),
         other => format!("indisponible (code {other})"),
     }

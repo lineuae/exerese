@@ -77,6 +77,11 @@ export function undoOperation(operationId: string): Promise<UndoOutcome> {
   return invoke("undo_operation", { operationId });
 }
 
+/** Reprend en administrateur les items en zone machine d'une opération journalisée. */
+export function elevateOperation(operationId: string): Promise<OperationRecord> {
+  return invoke("elevate_operation", { operationId });
+}
+
 /** Les opérations passées, de la plus récente à la plus ancienne. */
 export function listOperations(): Promise<OperationRecord[]> {
   return invoke("list_operations");

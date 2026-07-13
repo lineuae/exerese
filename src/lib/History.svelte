@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
-  import { listOperations, openRecycleBin, undoOperation } from "$lib/api";
+  import { elevateOperation, listOperations, openRecycleBin, undoOperation } from "$lib/api";
   import { formatDateTime } from "$lib/format";
   import type { ItemState, OperationRecord } from "$lib/types";
 
@@ -12,6 +12,7 @@
   let error = $state("");
   let expanded = $state<Record<string, boolean>>({});
   let undoingId = $state<string | null>(null);
+  let elevatingId = $state<string | null>(null);
   let notice = $state("");
 
   const stateOrder: ItemState[] = ["recycled", "removed", "needsElevation", "failed", "refused", "skipped"];
@@ -41,6 +42,10 @@
     op.items.some((it) => it.status.state === "recycled" || it.status.state === "removed");
   const recycledAny = (op: OperationRecord) =>
     op.items.some((it) => it.status.state === "recycled");
+  // Un nettoyage non élevé peut avoir laissé des items en zone machine : tant
+  // qu'il n'est pas annulé, on peut les reprendre en administrateur.
+  const pendingElevation = (op: OperationRecord) =>
+    !op.undoneAt && op.items.some((it) => it.status.state === "needsElevation");
 
   async function load() {
     phase = "loading";
@@ -69,6 +74,19 @@
       flash(String(e));
     } finally {
       undoingId = null;
+    }
+  }
+
+  async function elevate(op: OperationRecord) {
+    if (elevatingId) return;
+    elevatingId = op.id;
+    try {
+      await elevateOperation(op.id);
+      await load();
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      elevatingId = null;
     }
   }
 
@@ -222,6 +240,15 @@
                         onclick={() => undo(op)}
                       >
                         {undoingId === op.id ? "Annulation…" : "Annuler ce nettoyage"}
+                      </button>
+                    {/if}
+                    {#if pendingElevation(op)}
+                      <button
+                        class="rounded-md bg-accent px-3 py-1.5 font-medium text-accent-ink hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled={elevatingId === op.id}
+                        onclick={() => elevate(op)}
+                      >
+                        {elevatingId === op.id ? "Élévation…" : "Retirer en administrateur"}
                       </button>
                     {/if}
                   </div>

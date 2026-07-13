@@ -13,6 +13,15 @@ mod version_info;
 use tauri::Manager;
 
 pub fn run() {
+    // Branche headless de reprise élevée : `exerese.exe --elevated-op <dossier>`.
+    // Détectée avant toute construction Tauri — donc hors plugin d'instance
+    // unique, ce qui laisse l'instance GUI en place pendant que la relance
+    // rejoue les items en zone machine et réécrit le journal.
+    if let Some(op_dir) = elevated_op_arg() {
+        let failed = remove::replay_from_dir(std::path::Path::new(&op_dir)).is_err();
+        std::process::exit(failed as i32);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -35,11 +44,23 @@ pub fn run() {
             commands::close_process,
             commands::perform_removal,
             commands::undo_operation,
+            commands::elevate_operation,
             commands::list_operations,
             commands::open_recycle_bin,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement d'exérèse")
+}
+
+/// Extrait le dossier d'opération de `--elevated-op <dossier>` s'il est présent.
+fn elevated_op_arg() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == remove::ELEVATED_OP_FLAG {
+            return args.next().filter(|s| !s.is_empty());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

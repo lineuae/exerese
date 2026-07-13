@@ -121,6 +121,16 @@ pub async fn undo_operation(operation_id: String) -> Result<UndoOutcome, String>
         .map_err(|e| format!("Annulation interrompue : {e}"))?
 }
 
+/// Reprend en administrateur les items en zone machine d'une opération (phase 5,
+/// dernière brique) : relance élevée avec reprise via l'UAC, attente, puis renvoi
+/// du journal réécrit. Bloque le temps de la relance — d'où `spawn_blocking`.
+#[tauri::command]
+pub async fn elevate_operation(operation_id: String) -> Result<OperationRecord, String> {
+    tauri::async_runtime::spawn_blocking(move || remove::elevate_operation(operation_id))
+        .await
+        .map_err(|e| format!("Élévation interrompue : {e}"))?
+}
+
 #[tauri::command]
 pub async fn list_operations() -> Result<Vec<OperationRecord>, String> {
     tauri::async_runtime::spawn_blocking(remove::history)

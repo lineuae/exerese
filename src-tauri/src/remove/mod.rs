@@ -7,6 +7,7 @@
 //! frais) → sauvegarde → retrait → journal. La sauvegarde précède toujours la
 //! suppression ; un item dont la sauvegarde échoue n'est jamais retiré.
 
+mod elevate;
 mod files;
 mod journal;
 mod preflight;
@@ -22,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::scan::{Category, Guard, ResidueKind, ScanSeed};
 use preflight::Verdict;
 use restore_point::RestorePoint;
+
+pub use elevate::ELEVATED_OP_FLAG;
 
 /// L'identité du programme visé, telle que le rapport de scan la porte —
 /// suffisante pour rebâtir la garde du scan au pré-vol.
@@ -44,6 +47,20 @@ pub struct RemovalItem {
     pub path: String,
     pub label: String,
     pub value_name: Option<String>,
+}
+
+impl RemovalItem {
+    /// Reconstruit l'item d'action depuis son issue journalisée — ce dont la
+    /// reprise élevée a besoin pour rejouer un retrait resté en attente.
+    fn from_outcome(o: &ItemOutcome) -> RemovalItem {
+        RemovalItem {
+            kind: o.kind,
+            category: o.category,
+            path: o.path.clone(),
+            label: o.label.clone(),
+            value_name: o.value_name.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -235,6 +252,28 @@ pub fn undo(operation_id: String) -> Result<UndoOutcome, String> {
 
 pub fn history() -> Result<Vec<OperationRecord>, String> {
     journal::list()
+}
+
+/// Côté GUI : reprend en administrateur les items d'une opération restés en zone
+/// machine. Relance élevée avec reprise (branche `--elevated-op`, hors instance
+/// unique), attente, puis relecture du journal réécrit. Refuse tôt s'il n'y a
+/// rien à élever — inutile de déclencher l'UAC pour rien.
+pub fn elevate_operation(operation_id: String) -> Result<OperationRecord, String> {
+    let op_dir = crate::appdata::dir("operations")?.join(&operation_id);
+    let record = journal::read(&op_dir).ok_or_else(|| "Opération introuvable.".to_string())?;
+    if !record.items.iter().any(|i| i.status == ItemStatus::NeedsElevation) {
+        return Err("Aucun élément n'attend les droits administrateur.".into());
+    }
+    elevate::relaunch_and_wait(&op_dir)?;
+    journal::read(&op_dir).ok_or_else(|| "Journal illisible après l'élévation.".to_string())
+}
+
+/// Côté élevé (headless) : rejoue les items en attente et réécrit le journal.
+/// Appelé par la branche `--elevated-op` de `run`, avec le dossier d'opération en
+/// absolu (il peut relever d'un autre profil si l'UAC a élevé vers un compte
+/// administrateur distinct).
+pub fn replay_from_dir(op_dir: &Path) -> Result<OperationRecord, String> {
+    elevate::replay(op_dir)
 }
 
 fn act(
@@ -575,5 +614,131 @@ mod tests {
 
         let _ = Command::new("schtasks").args(["/delete", "/tn", &task, "/f"]).output();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// La reprise élevée en vase clos, sans UAC réel : un journal dont trois items
+    /// sont marqués « droits requis » mais visent des cibles retirables sans admin
+    /// (dossier %TEMP%, clés HKCU). `replay_from_dir` doit rejouer ces seuls items,
+    /// les faire passer à corbeille / retiré, et réécrire le journal sans laisser
+    /// d'attente. Le vrai chemin élevé (zone machine + UAC) reste utilisateur.
+    #[test]
+    fn reprise_elevee_rejoue_les_items_en_attente() {
+        let _serial = crate::testlock::serial();
+        let pid = std::process::id();
+
+        let work = std::env::temp_dir().join(format!("exerese-elevate-{pid}"));
+        let app = work.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("data.bin"), b"x").unwrap();
+        let app_s = app.to_string_lossy().to_string();
+
+        // Dossier d'opération à part, pour qu'aucune passe des parents vides ne le balaie.
+        let op_dir = std::env::temp_dir().join(format!("exerese-elevate-op-{pid}"));
+        std::fs::create_dir_all(&op_dir).unwrap();
+
+        let key_sub = format!(r"SOFTWARE\exerese-elevate-{pid}-key");
+        let val_sub = format!(r"SOFTWARE\exerese-elevate-{pid}-val");
+        reg_add(&format!(r"HKCU\{key_sub}"), &["/v", "Marker", "/t", "REG_SZ", "/d", "here"]);
+        reg_add(&format!(r"HKCU\{val_sub}"), &["/v", "Drop", "/t", "REG_SZ", "/d", "drop"]);
+        let key_display = format!(r"HKEY_CURRENT_USER\{key_sub}");
+        let val_display = format!(r"HKEY_CURRENT_USER\{val_sub}");
+
+        let pending =
+            |kind: ResidueKind, category: Category, path: &str, label: &str, value_name: Option<String>| {
+                ItemOutcome {
+                    kind,
+                    category,
+                    path: path.to_string(),
+                    label: label.to_string(),
+                    value_name,
+                    status: ItemStatus::NeedsElevation,
+                    backup: None,
+                }
+            };
+        let record = OperationRecord {
+            id: format!("elevate-{pid}"),
+            target: RemovalTarget {
+                name: format!("exerese-elevate-{pid}"),
+                publisher: None,
+                install_dir: None,
+                registry_key: None,
+            },
+            started_at: "2026-07-12 00:00:00".into(),
+            restore_point: "non demandé".into(),
+            items: vec![
+                pending(ResidueKind::Folder, Category::Files, &app_s, "app", None),
+                pending(ResidueKind::RegistryKey, Category::Registry, &key_display, "clé", None),
+                pending(ResidueKind::RegistryValue, Category::Startup, &val_display, "Drop", Some("Drop".into())),
+            ],
+            undone_at: None,
+        };
+        journal::write(&op_dir, &record).expect("journal initial");
+
+        let replayed = replay_from_dir(&op_dir).expect("replay");
+
+        let by_path = |p: &str| replayed.items.iter().find(|i| i.path.eq_ignore_ascii_case(p)).unwrap();
+        assert_eq!(by_path(&app_s).status, ItemStatus::Recycled, "le dossier doit partir à la corbeille");
+        assert_eq!(by_path(&key_display).status, ItemStatus::Removed, "la clé doit être retirée");
+        assert!(by_path(&key_display).backup.is_some(), "la clé retirée doit garder son .reg");
+        assert_eq!(by_path(&val_display).status, ItemStatus::Removed, "la valeur doit être retirée");
+
+        // Les cibles ont réellement disparu.
+        assert!(!files::exists(&app_s), "le dossier ne doit plus exister");
+        assert!(!hkcu_key_exists(&key_sub), "la clé ne doit plus exister");
+        assert!(hkcu_value(&val_sub, "Drop").is_none(), "la valeur Drop doit être supprimée");
+
+        // Le journal réécrit ne laisse plus rien en attente, et ses sauvegardes sont sur disque.
+        let reread = journal::read(&op_dir).expect("journal réécrit");
+        assert!(
+            reread.items.iter().all(|i| i.status != ItemStatus::NeedsElevation),
+            "plus aucun item ne doit rester en attente d'élévation"
+        );
+        for item in &reread.items {
+            if let Some(backup) = &item.backup {
+                assert!(op_dir.join(backup).exists(), "sauvegarde {backup} sur disque");
+            }
+        }
+
+        for sub in [&key_sub, &val_sub] {
+            let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{sub}"), "/f"]).output();
+        }
+        std::fs::remove_dir_all(&work).ok();
+        std::fs::remove_dir_all(&op_dir).ok();
+    }
+
+    /// La reprise élevée refuse tôt — avant tout UAC — quand rien n'attend les
+    /// droits administrateur : inutile de déranger l'utilisateur pour rien. Le
+    /// garde-fou est testable ; le déclenchement réel de l'UAC ne l'est pas.
+    #[test]
+    fn elevate_operation_refuse_sans_item_en_attente() {
+        let _serial = crate::testlock::serial();
+        let id = format!("exerese-noelev-{}", std::process::id());
+        let op_dir = crate::appdata::dir("operations").unwrap().join(&id);
+        std::fs::create_dir_all(&op_dir).unwrap();
+
+        let record = OperationRecord {
+            id: id.clone(),
+            target: RemovalTarget { name: id.clone(), publisher: None, install_dir: None, registry_key: None },
+            started_at: "2026-07-12 00:00:00".into(),
+            restore_point: "non demandé".into(),
+            items: vec![ItemOutcome {
+                kind: ResidueKind::RegistryValue,
+                category: Category::Startup,
+                path: r"HKEY_CURRENT_USER\SOFTWARE\exerese-absent".into(),
+                label: "x".into(),
+                value_name: Some("x".into()),
+                status: ItemStatus::Skipped("déjà absent".into()),
+                backup: None,
+            }],
+            undone_at: None,
+        };
+        journal::write(&op_dir, &record).unwrap();
+
+        match elevate_operation(id) {
+            Ok(_) => panic!("la reprise ne doit pas s'élever sans item en attente"),
+            Err(err) => assert!(err.contains("attend"), "message inattendu : {err}"),
+        }
+
+        std::fs::remove_dir_all(&op_dir).ok();
     }
 }

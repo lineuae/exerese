@@ -6,6 +6,7 @@
   import {
     closeProcess,
     directorySize,
+    elevateOperation,
     openRecycleBin,
     openRegistryKey,
     performRemoval,
@@ -89,6 +90,10 @@
   let result = $state<OperationRecord | null>(null);
   let undoResult = $state<UndoOutcome | null>(null);
   let undoing = $state(false);
+  let elevating = $state(false);
+  // L'issue d'une relance élevée (UAC refusé, échec) : affichée dans la boîte de
+  // confirmation, car le bandeau `notice` du pied passe derrière l'overlay.
+  let elevateError = $state("");
   let notice = $state("");
 
   const groups = $derived(
@@ -258,12 +263,29 @@
     }
   }
 
+  // Reprend en administrateur les items restés en zone machine. La relance élevée
+  // rejoue l'opération et réécrit le journal ; on remplace le récapitulatif par
+  // le journal relu, qui recompte tout seul les états (dérivés de result.items).
+  async function runElevation() {
+    if (!result || elevating) return;
+    elevating = true;
+    elevateError = "";
+    try {
+      result = await elevateOperation(result.id);
+    } catch (e) {
+      elevateError = String(e);
+    } finally {
+      elevating = false;
+    }
+  }
+
   function closeConfirm() {
     confirming = false;
     removalPhase = "confirm";
     restorePoint = false;
     result = null;
     undoResult = null;
+    elevateError = "";
   }
 
   onMount(() => {
@@ -596,11 +618,20 @@
             <p class="mt-3 text-faint">Point de restauration : {result.restorePoint}.</p>
           {/if}
           {#if needsElevationCount > 0}
-            <p class="mt-3 text-faint">
-              <span class="text-accent">{needsElevationCount} élément{needsElevationCount > 1 ? "s" : ""}</span>
-              en zone machine (HKLM, Program Files) {needsElevationCount > 1 ? "attendent" : "attend"}
-              les droits administrateur : relancez exérèse en administrateur pour {needsElevationCount > 1 ? "les" : "le"} retirer.
+            <p class="mt-3 flex gap-2 text-faint">
+              <span class="mt-px shrink-0 text-accent">{@render lock()}</span>
+              <span>
+                <span class="text-text"
+                  >{needsElevationCount} élément{needsElevationCount > 1 ? "s" : ""}</span
+                >
+                en zone machine (HKLM, Program Files) {needsElevationCount > 1 ? "attendent" : "attend"}
+                les droits administrateur. « Retirer en administrateur » relance exérèse élevé et reprend
+                leur retrait, ici même.
+              </span>
             </p>
+          {/if}
+          {#if elevateError}
+            <p class="mt-3 text-dim">{elevateError}</p>
           {/if}
           <p class="mt-3 text-faint">
             Détail complet et sauvegardes .reg conservés dans le journal de l'opération.
@@ -645,18 +676,29 @@
           {#if removedAnything}
             <button
               class="rounded-md border border-edge px-3.5 py-1.5 text-dim hover:bg-raised hover:text-text disabled:opacity-40"
-              disabled={undoing}
+              disabled={undoing || elevating}
               onclick={runUndo}
             >
               {undoing ? "Annulation…" : "Annuler ce nettoyage"}
             </button>
           {/if}
           <button
-            class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
+            class="rounded-md px-3.5 py-1.5 font-medium {needsElevationCount > 0
+              ? 'border border-edge text-dim hover:bg-raised hover:text-text'
+              : 'bg-accent text-accent-ink hover:bg-accent-bright'}"
             onclick={onClose}
           >
             Terminer
           </button>
+          {#if needsElevationCount > 0}
+            <button
+              class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={elevating}
+              onclick={runElevation}
+            >
+              {elevating ? "Élévation en cours…" : "Retirer en administrateur"}
+            </button>
+          {/if}
         {/if}
       </div>
     </div>

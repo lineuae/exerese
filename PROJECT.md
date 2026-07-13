@@ -55,7 +55,7 @@ exerese/
 │   ├── icons/                générées depuis assets/icon-source.png
 │   └── src/
 │       ├── lib.rs            plugins + enregistrement des commandes
-│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, scan_path (retrait forcé), directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, list_operations, open_recycle_bin
+│       ├── commands.rs       list_programs, load_icons, open_registry_key, start_uninstall, is_removed, scan_snapshot, scan_installed, scan_path (retrait forcé), directory_size (récup. différée, sans reparse), processes_in_dir, close_process, perform_removal, undo_operation, elevate_operation (reprise en administrateur), list_operations, open_recycle_bin
 │       ├── appdata.rs        disposition %APPDATA%\exerese\ (dir/local_now/slug) : snapshots, reports, operations
 │       ├── registry.rs       lecture seule du registre, vues WOW64 explicites, énumération clés + valeurs, split_display (HKEY_…\… → ruche + sous-chemin, partagé)
 │       ├── shortcuts.rs      cibles des .lnk (IShellLinkW) : start_menu_shortcuts (résolution) + all_shortcuts (instantané/scan)
@@ -65,7 +65,7 @@ exerese/
 │       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 │       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
 │       ├── scan/             moteur pur : name (normalisation+Sift4), files/links/registry/system (finders par zone ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), veto (cross-réf, runtimes, TrustedInstaller — Guard réutilisée par remove), mod (seed→run→report→persist)
-│       └── remove/            retrait réversible (phase 5+) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), system (services SCM + tâches ; définition journalisée puis suppression API, sans corbeille), restore_point (SRSetRestorePoint), journal (manifeste + .reg + défs système), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history)
+│       └── remove/            retrait réversible (phase 5+) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), system (services SCM + tâches ; définition journalisée puis suppression API, sans corbeille), restore_point (SRSetRestorePoint), elevate (reprise élevée : relance « runas » côté GUI + rejeu headless de la branche --elevated-op), journal (manifeste + .reg + défs système), mod (pré-vol→sauvegarde→retrait→parents vides→journal ; undo ; history ; elevate_operation ; replay_from_dir)
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
 ```
@@ -90,11 +90,16 @@ npm run tauri build        # → src-tauri/target/release/ + bundle/nsis/
   autonome passe devant rustup. Correctif immédiat :
   `$env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path`.
 - Node 20+, VS Build Tools (workload VC++), WebView2 (préinstallé Win11).
-- **Élévation UAC (tranchée phase 2)** : exérèse ne s'élève pas pour lancer un
-  désinstalleur — chacun s'auto-élève via son manifeste (`ShellExecuteExW`
-  « open »), msiexec via le service MSI, le Store via WinRT sans élévation. Le
-  besoin propre à exérèse (supprimer sous HKLM / Program Files) n'arrive qu'en
-  phase 5 et se fera par relance élevée à la demande, jamais en permanent.
+- **Élévation UAC** : exérèse ne s'élève pas pour lancer un désinstalleur —
+  chacun s'auto-élève via son manifeste (`ShellExecuteExW` « open »), msiexec via
+  le service MSI, le Store via WinRT sans élévation. Son besoin propre (supprimer
+  sous HKLM / Program Files, retirer un service) se fait par **relance élevée à la
+  demande, avec reprise**, jamais en permanent : un retrait laisse ces items à
+  l'état « droits requis », et « Retirer en administrateur » relance exérèse élevé
+  (`ShellExecuteEx` « runas ») sur la branche headless `--elevated-op <dossier>`,
+  qui rejoue les seuls items en attente et réécrit le journal. La branche est
+  détectée en tête de `run`, avant Tauri — donc hors instance unique. Détail dans
+  `remove/elevate.rs`.
 
 ## Le domaine — comment Windows (dés)installe
 
