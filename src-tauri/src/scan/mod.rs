@@ -310,6 +310,66 @@ mod tests {
         );
     }
 
+    /// Mesure de la passe finale : temps de l'inventaire, puis du scan sur chaque
+    /// app résolue du parc réel (pire cas relevé). Machine-dépendant et destiné au
+    /// build release :
+    /// `cargo test --release perf_inventaire_et_scan -- --ignored --nocapture`.
+    /// Cibles : inventaire ~1 s, scan ~10 s par app.
+    #[test]
+    #[ignore = "mesure de perf, machine-dépendante — à lancer à la main en release"]
+    fn perf_inventaire_et_scan() {
+        use std::time::Instant;
+        let _serial = crate::testlock::serial();
+
+        let t = Instant::now();
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let inv_ms = t.elapsed().as_millis();
+        println!("inventaire : {} programmes en {inv_ms} ms", inventory.programs.len());
+
+        let scannables: Vec<_> = inventory
+            .programs
+            .iter()
+            .filter(|p| p.origin != Origin::Store && !p.orphan && p.install_dir.is_some())
+            .collect();
+
+        let (mut total, mut worst, mut worst_label) = (0u128, 0u128, String::new());
+        for program in &scannables {
+            let seed = seed_for(program);
+            let t = Instant::now();
+            let report = run(&seed, &inventory);
+            let ms = t.elapsed().as_millis();
+            total += ms;
+            if ms >= worst {
+                worst = ms;
+                worst_label = format!("{} — {} résidus", program.name, report.residues.len());
+            }
+        }
+        let n = scannables.len().max(1) as u128;
+        println!(
+            "scan : {} apps, moyenne {} ms, pire {worst} ms ({worst_label})",
+            scannables.len(),
+            total / n
+        );
+    }
+
+    fn seed_for(p: &crate::inventory::Program) -> ScanSeed {
+        ScanSeed::from_request(&UninstallRequest {
+            name: p.name.clone(),
+            publisher: p.publisher.clone(),
+            version: p.version.clone(),
+            origin: p.origin,
+            scope: p.scope,
+            install_dir: p.install_dir.clone(),
+            size_bytes: p.size_bytes,
+            installed_on: p.installed_on.clone(),
+            registry_key: p.registry_key.clone(),
+            uninstall_string: p.uninstall_string.clone(),
+            quiet_uninstall_string: p.quiet_uninstall_string.clone(),
+            package_full_name: p.package_full_name.clone(),
+            orphan: p.orphan,
+        })
+    }
+
     fn print_report(report: &ScanReport) {
         println!("=== scan « {} » — {} résidus ===", report.target.name, report.residues.len());
         for note in &report.notes {

@@ -3,6 +3,7 @@
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { getSettings, openLogsDir, setSettings } from "$lib/api";
+  import { focusTrap } from "$lib/focusTrap";
   import type { Settings } from "$lib/types";
 
   let { onClose }: { onClose: () => void } = $props();
@@ -19,12 +20,14 @@
   });
 
   // Chaque bascule persiste aussitôt : pas de bouton « Enregistrer », l'état
-  // affiché est l'état sur disque.
+  // affiché est l'état sur disque — d'où le retour arrière si l'écriture échoue.
   async function toggle(patch: Partial<Settings>) {
+    const previous = settings;
     settings = { ...settings, ...patch };
     try {
       await setSettings(settings);
     } catch (e) {
+      settings = previous;
       flash(String(e));
     }
   }
@@ -52,9 +55,11 @@
   role="dialog"
   aria-modal="true"
   aria-label="Réglages"
+  tabindex="-1"
   transition:fade={{ duration: 120 }}
+  use:focusTrap
 >
-  <button class="absolute inset-0 cursor-default" aria-label="Fermer" onclick={onClose}></button>
+  <button class="absolute inset-0 cursor-default" aria-label="Fermer" tabindex="-1" onclick={onClose}></button>
   <div
     class="relative w-[468px] max-w-full overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
     transition:scale={{ duration: 150, start: 0.97, easing: cubicOut }}

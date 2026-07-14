@@ -3,6 +3,7 @@
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { isRemoved, startUninstall } from "$lib/api";
+  import { focusTrap } from "$lib/focusTrap";
   import type { Program, UninstallSnapshot, UninstallStart } from "$lib/types";
 
   let {
@@ -98,7 +99,9 @@
   class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6"
   role="dialog"
   aria-modal="true"
+  tabindex="-1"
   transition:fade={{ duration: 120 }}
+  use:focusTrap
 >
   <div
     class="w-[480px] max-w-full rounded-xl border border-edge bg-surface shadow-2xl"

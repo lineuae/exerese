@@ -12,6 +12,7 @@
     scanSnapshot,
   } from "$lib/api";
   import { fold, formatBytes, formatDate } from "$lib/format";
+  import { focusTrap } from "$lib/focusTrap";
   import type { LocationSource, Program, ReviewMode, ScanReport, UninstallSnapshot } from "$lib/types";
   import Review from "$lib/Review.svelte";
   import Uninstall from "$lib/Uninstall.svelte";
@@ -30,6 +31,9 @@
   let sortKey = $state<SortKey>("name");
   let sortAsc = $state(true);
   let selectedId = $state<string | null>(null);
+  // Ligne servant de point de tabulation (roving tabindex) : une seule ligne est
+  // dans l'ordre de tabulation, les flèches déplacent le focus de ligne en ligne.
+  let activeRowId = $state<string | null>(null);
   let removing = $state<Program | null>(null);
   let review = $state<{ report: ScanReport; mode: ReviewMode } | null>(null);
   let scanning = $state<string | null>(null);
@@ -72,6 +76,41 @@
     });
     return [...present, ...absent];
   });
+
+  const tabbableRowId = $derived(
+    visible.some((p) => p.id === activeRowId) ? activeRowId : (visible[0]?.id ?? null),
+  );
+
+  // Clavier sur la table : Entrée/Espace sélectionne, les flèches déplacent le
+  // focus (les lignes sont sœurs dans le tbody), Origine/Fin sautent aux bouts.
+  function rowKeydown(e: KeyboardEvent, id: string) {
+    const row = e.currentTarget as HTMLElement;
+    const move = (to: Element | null | undefined) => {
+      if (to instanceof HTMLElement) {
+        e.preventDefault();
+        to.focus();
+      }
+    };
+    switch (e.key) {
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        selectedId = id;
+        break;
+      case "ArrowDown":
+        move(row.nextElementSibling);
+        break;
+      case "ArrowUp":
+        move(row.previousElementSibling);
+        break;
+      case "Home":
+        move(row.parentElement?.firstElementChild);
+        break;
+      case "End":
+        move(row.parentElement?.lastElementChild);
+        break;
+    }
+  }
 
   const originLabels = { msi: "MSI", exe: "EXE", store: "Store" } as const;
   const scopeLabels = { machine: "Machine (tous les utilisateurs)", user: "Utilisateur courant" };
@@ -277,14 +316,19 @@
           <button
             class="fixed inset-0 z-10 cursor-default"
             aria-label="Fermer le menu"
+            tabindex="-1"
             onclick={() => (forcedMenu = false)}
           ></button>
           <div
             class="absolute right-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-edge bg-surface p-1 shadow-2xl"
+            role="menu"
+            tabindex="-1"
+            use:focusTrap
           >
             <button
               onclick={() => pickForced(true)}
               class="block w-full rounded-md px-3 py-2 text-left text-dim hover:bg-raised hover:text-text"
+              data-autofocus
             >
               Choisir le dossier du programme…
             </button>
@@ -385,9 +429,14 @@
           <tbody>
             {#each visible as program (program.id)}
               <tr
+                tabindex={program.id === tabbableRowId ? 0 : -1}
+                aria-selected={selectedId === program.id}
                 class="cursor-default border-t border-edge/50 hover:bg-surface
+                       focus-visible:bg-surface focus-visible:outline-none focus-visible:shadow-[inset_2px_0_0_var(--color-accent)]
                        {selectedId === program.id ? 'bg-raised shadow-[inset_2px_0_0_var(--color-accent)] hover:bg-raised' : ''}"
                 onclick={() => (selectedId = program.id)}
+                onfocus={() => (activeRowId = program.id)}
+                onkeydown={(e) => rowKeydown(e, program.id)}
               >
                 <td class="px-3 py-[7px] pl-7">
                   <div class="flex items-center gap-2.5">
@@ -606,7 +655,10 @@
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6"
     role="dialog"
     aria-modal="true"
+    aria-label="Retrait forcé impossible"
+    tabindex="-1"
     transition:fade={{ duration: 120 }}
+    use:focusTrap
   >
     <div class="w-[440px] max-w-full rounded-xl border border-edge bg-surface shadow-2xl">
       <div class="px-6 pt-5">
@@ -619,6 +671,7 @@
         <button
           class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
           onclick={() => (forcedError = "")}
+          data-autofocus
         >
           Compris
         </button>

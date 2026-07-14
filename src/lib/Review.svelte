@@ -14,6 +14,7 @@
     processesInDir,
     undoOperation,
   } from "$lib/api";
+  import { focusTrap } from "$lib/focusTrap";
   import { formatBytes } from "$lib/format";
   import type {
     Category,
@@ -319,7 +320,15 @@
   }}
 />
 
-<div class="fixed inset-0 z-40 flex flex-col bg-bg" in:fade={{ duration: 130 }}>
+<div
+  class="fixed inset-0 z-40 flex flex-col bg-bg"
+  role="dialog"
+  aria-modal="true"
+  aria-label={preview ? "Aperçu du nettoyage" : forced ? "Retrait forcé" : "Résidus à retirer"}
+  tabindex="-1"
+  in:fade={{ duration: 130 }}
+  use:focusTrap
+>
   <header class="flex items-start justify-between gap-6 px-7 pb-4 pt-5">
     <div class="min-w-0">
       <h1 class="text-title font-semibold tracking-tight">
@@ -532,7 +541,9 @@
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
     transition:fade={{ duration: 120 }}
+    use:focusTrap
   >
     <div
       class="w-[460px] max-w-full rounded-xl border border-edge bg-surface shadow-2xl"
@@ -589,11 +600,14 @@
             </p>
           {/if}
           <button
-            class="mt-4 flex w-full items-start gap-2.5 text-left"
+            type="button"
+            role="checkbox"
+            aria-checked={restorePoint ? "true" : "false"}
+            class="group mt-4 flex w-full items-start gap-2.5 text-left"
             onclick={() => (restorePoint = !restorePoint)}
           >
-            {@render checkbox(restorePoint ? "on" : "off", () => (restorePoint = !restorePoint), "Créer un point de restauration")}
-            <span class="text-dim hover:text-text">
+            {@render checkboxBox(restorePoint ? "on" : "off")}
+            <span class="text-dim group-hover:text-text">
               Créer un point de restauration d'abord
               <span class="block text-faint">Nécessite les droits administrateur.</span>
             </span>
@@ -653,6 +667,7 @@
           <button
             class="rounded-md border border-edge px-3.5 py-1.5 text-dim hover:bg-raised hover:text-text"
             onclick={closeConfirm}
+            data-autofocus
           >
             Revenir
           </button>
@@ -714,18 +729,10 @@
   </div>
 {/if}
 
-{#snippet checkbox(state: "on" | "off" | "mixed", onToggle: () => void, label: string)}
-  <button
-    type="button"
-    role="checkbox"
-    aria-checked={state === "on" ? "true" : state === "mixed" ? "mixed" : "false"}
-    aria-label={label}
-    onclick={(e) => {
-      e.stopPropagation();
-      onToggle();
-    }}
+{#snippet checkboxBox(state: "on" | "off" | "mixed")}
+  <span
     class="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors
-           {state === 'off' ? 'border-faint hover:border-dim' : 'border-accent bg-accent'}"
+           {state === 'off' ? 'border-faint group-hover:border-dim' : 'border-accent bg-accent'}"
   >
     {#if state === "on"}
       <svg
@@ -742,6 +749,22 @@
     {:else if state === "mixed"}
       <span class="h-[2px] w-2.5 rounded-full bg-accent-ink"></span>
     {/if}
+  </span>
+{/snippet}
+
+{#snippet checkbox(state: "on" | "off" | "mixed", onToggle: () => void, label: string)}
+  <button
+    type="button"
+    role="checkbox"
+    aria-checked={state === "on" ? "true" : state === "mixed" ? "mixed" : "false"}
+    aria-label={label}
+    onclick={(e) => {
+      e.stopPropagation();
+      onToggle();
+    }}
+    class="group flex rounded-[5px]"
+  >
+    {@render checkboxBox(state)}
   </button>
 {/snippet}
 

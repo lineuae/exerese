@@ -13,7 +13,10 @@
   --color-surface: #16171a;
   --color-raised: #1e2024;
   --color-edge: #2a2d33;
-  --color-faint: #5d6068;
+  /* Le gris discret porte de vrais contenus lisibles (chemins, libellés méta,
+   * horodatages) : relevé pour tenir le contraste AA (~4.9:1 sur le champ), tout
+   * en restant nettement en retrait de `dim`. */
+  --color-faint: #7e828a;
   --color-dim: #8f939b;
   --color-text: #e8e9ec;
 

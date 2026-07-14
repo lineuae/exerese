@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { elevateOperation, listOperations, openRecycleBin, undoOperation } from "$lib/api";
+  import { focusTrap } from "$lib/focusTrap";
   import { formatDateTime } from "$lib/format";
   import type { ItemState, OperationRecord } from "$lib/types";
 
@@ -109,7 +110,15 @@
   }}
 />
 
-<div class="fixed inset-0 z-40 flex flex-col bg-bg" in:fade={{ duration: 130 }}>
+<div
+  class="fixed inset-0 z-40 flex flex-col bg-bg"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Historique des nettoyages"
+  tabindex="-1"
+  in:fade={{ duration: 130 }}
+  use:focusTrap
+>
   <header class="flex items-start justify-between gap-6 px-7 pb-4 pt-5">
     <div>
       <h1 class="text-title font-semibold tracking-tight">Historique des nettoyages</h1>
