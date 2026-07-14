@@ -19,7 +19,8 @@ pub fn find(ctx: &Context, out: &mut Vec<Candidate>) {
     orphan_uninstall_key(ctx, out);
     software_keys(ctx, out);
     app_paths(ctx, out);
-    associations(ctx, out);
+    let progids = associations(ctx, out);
+    open_with_progids(&progids, out);
     startup(ctx, out);
 }
 
@@ -154,7 +155,8 @@ fn startup(ctx: &Context, out: &mut Vec<Candidate>) {
 /// sous-chaîne, jamais du flou ici), ou **dont la commande d'ouverture renvoie
 /// dans le dossier d'installation** — ce dernier lien étant le seul assez fort
 /// pour présélectionner (Très sûr) ; un simple nom reste à revoir.
-fn associations(ctx: &Context, out: &mut Vec<Candidate>) {
+fn associations(ctx: &Context, out: &mut Vec<Candidate>) -> Vec<String> {
+    let mut progids = Vec::new();
     for (root, view, sub, display) in association_hives() {
         let Some(classes) = Key::open(root, sub, view) else {
             continue;
@@ -168,9 +170,51 @@ fn associations(ctx: &Context, out: &mut Vec<Candidate>) {
             };
             if let Some(c) = class_candidate(ctx, &key, &entry, &format!(r"{display}\{entry}")) {
                 out.push(c);
+                progids.push(entry);
             }
         }
         registered_applications(ctx, &classes, display, out);
+    }
+    progids
+}
+
+/// Sous chaque extension `.ext`, la clé `OpenWithProgids` liste — comme
+/// **valeurs** nommées d'après des ProgID — les programmes déclarés capables de
+/// l'ouvrir. La clé `.ext` est partagée entre applications : jamais retirée. On ne
+/// retire que la **valeur** dont le nom est exactement un ProgID retenu pour le
+/// programme (`progids`) — un pointeur « Ouvrir avec » qui survivrait à la classe
+/// qu'on supprime. Aucun flou ici : correspondance de nom de ProgID exacte.
+fn open_with_progids(progids: &[String], out: &mut Vec<Candidate>) {
+    if progids.is_empty() {
+        return;
+    }
+    for (root, view, sub, display) in association_hives() {
+        let Some(classes) = Key::open(root, sub, view) else {
+            continue;
+        };
+        for ext in classes.subkey_names() {
+            if !ext.starts_with('.') {
+                continue;
+            }
+            let Some(openers) = classes.open_sub(&format!(r"{ext}\OpenWithProgids")) else {
+                continue;
+            };
+            for value in openers.value_names() {
+                if value.is_empty() || !progids.iter().any(|p| p.eq_ignore_ascii_case(&value)) {
+                    continue;
+                }
+                out.push(
+                    Candidate::new(
+                        ResidueKind::RegistryValue,
+                        Category::Registry,
+                        format!(r"{display}\{ext}\OpenWithProgids"),
+                        value.clone(),
+                    )
+                    .value(value.clone())
+                    .signal(Signal::OpenWithProgid(ext.clone())),
+                );
+            }
+        }
     }
 }
 
@@ -540,5 +584,77 @@ mod tests {
             evidence.iter().any(|e| e.contains("Protocole URL")),
             "la preuve doit nommer le protocole : {evidence:?}"
         );
+    }
+
+    /// Une valeur `.ext\OpenWithProgids` nommée d'après un ProgID du programme est
+    /// l'association « Ouvrir avec » résiduelle : proposée (Sûr — la valeur seule,
+    /// jamais la clé `.ext` partagée), tandis qu'un ProgID étranger listé sous la
+    /// même extension reste intact.
+    #[test]
+    fn valeur_openwithprogids_du_programme_proposee_etranger_ignore() {
+        let _serial = crate::testlock::serial();
+        let dir = std::env::temp_dir().join(format!("exerese-owp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("owp-app.exe");
+        std::fs::write(&exe, b"x").unwrap();
+
+        const PROGID: &str = "ExereseOwp.Document";
+        const EXT: &str = ".exrxowp";
+        // Le ProgID est rattaché au programme par sa commande d'ouverture → retenu.
+        let command = create(&format!(r"Software\Classes\{PROGID}\shell\open\command"));
+        set(command, PCWSTR::null(), &format!("\"{}\" \"%1\"", exe.display()));
+        unsafe {
+            let _ = RegCloseKey(command);
+        }
+        // Il figure comme opener de l'extension, à côté d'un ProgID étranger.
+        let openers = create(&format!(r"Software\Classes\{EXT}\OpenWithProgids"));
+        set(openers, PCWSTR(wide(PROGID).as_ptr()), "");
+        set(openers, PCWSTR(wide("Foreign.App.1").as_ptr()), "");
+        unsafe {
+            let _ = RegCloseKey(openers);
+        }
+
+        let seed = ScanSeed {
+            name: "ExereseOwp".into(),
+            publisher: None,
+            install_dir: Some(dir.to_string_lossy().into_owned()),
+            registry_key: None,
+            executables: vec![exe.to_string_lossy().into_owned()],
+            captured_shortcuts: Vec::new(),
+        };
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let report = crate::scan::run(&seed, &inventory);
+
+        let owp_path = format!(r"HKEY_CURRENT_USER\SOFTWARE\Classes\{EXT}\OpenWithProgids");
+        let ours = report
+            .residues
+            .iter()
+            .find(|r| {
+                r.kind == ResidueKind::RegistryValue
+                    && r.path.eq_ignore_ascii_case(&owp_path)
+                    && r.value_name.as_deref() == Some(PROGID)
+            })
+            .map(|r| (r.confidence, r.protected.is_none()));
+        let foreign_proposed =
+            report.residues.iter().any(|r| r.value_name.as_deref() == Some("Foreign.App.1"));
+
+        // Nettoyage avant les assertions : rien ne doit rester, même si elles échouent.
+        unsafe {
+            let _ = RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide(&format!(r"Software\Classes\{PROGID}")).as_ptr()),
+            );
+            let _ = RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide(&format!(r"Software\Classes\{EXT}")).as_ptr()),
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+
+        let (confidence, unprotected) =
+            ours.expect("la valeur OpenWithProgids du programme doit être trouvée");
+        assert_eq!(confidence, Confidence::Sur, "lien précis, mais volontairement sous la présélection");
+        assert!(unprotected, "une valeur isolée sous Classes ne déclenche aucun veto");
+        assert!(!foreign_proposed, "un ProgID étranger au programme ne doit jamais être proposé");
     }
 }

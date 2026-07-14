@@ -29,6 +29,12 @@ const RIVAL_PENALTY: i32 = -60;
 // vit dans le dossier d'installation : un lien fort, donc Très sûr. La
 // présélection l'exclut malgré tout (retrait définitif — décision explicite).
 const SYSTEM_OBJECT: i32 = 110;
+// Une valeur `.ext\OpenWithProgids` nommée d'après un ProgID retenu pour le
+// programme : le pointeur « Ouvrir avec » qui survit au ProgID lui-même. Le lien
+// est précis (nom de ProgID exact), d'où Sûr — mais délibérément **sous** le seuil
+// de présélection : son sort suit celui du ProgID, laissé à l'utilisateur par la
+// revue, plutôt que de retirer seul un pointeur vers une clé qu'on garderait.
+const OPEN_WITH_PROGID: i32 = 90;
 
 const FLOOR: i32 = 30;
 const SUR: i32 = 60;
@@ -111,6 +117,9 @@ pub enum Signal {
     /// preuve descriptive et **aucun poids**. La confiance vient du nom et du
     /// renvoi au dossier — jamais du seul fait d'exister sous `Classes`.
     Association(String),
+    /// Valeur `.ext\OpenWithProgids` nommée d'après un ProgID du programme : le
+    /// pointeur « Ouvrir avec » résiduel. Porte l'extension, pour la preuve.
+    OpenWithProgid(String),
 }
 
 fn name_weight(m: &NameMatch) -> i32 {
@@ -137,6 +146,7 @@ impl Signal {
             Signal::Rival(_) => RIVAL_PENALTY,
             Signal::SystemObject(_) => SYSTEM_OBJECT,
             Signal::Association(_) => 0,
+            Signal::OpenWithProgid(_) => OPEN_WITH_PROGID,
         }
     }
 
@@ -176,6 +186,9 @@ impl Signal {
             }
             Signal::SystemObject(evidence) => evidence.clone(),
             Signal::Association(evidence) => evidence.clone(),
+            Signal::OpenWithProgid(ext) => {
+                format!("Association « Ouvrir avec » du type « {ext} », vers un identifiant du programme.")
+            }
         }
     }
 }
