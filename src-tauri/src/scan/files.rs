@@ -71,6 +71,13 @@ fn scan_zone(root: &Path, ctx: &Context, out: &mut Vec<Candidate>, user_data: bo
         if ctx.install_dir.as_deref().is_some_and(|d| under(d, &low)) {
             if is_dir {
                 empty_install_root(&path, ctx, out, user_data);
+                // Un dossier d'éditeur qui abrite (encore) l'installation peut
+                // aussi abriter des frères résiduels au nom du programme
+                // (`VideoLAN\VLC media player` à côté de `VideoLAN\VLC`).
+                let name = leaf(&path.to_string_lossy());
+                if ctx.distinctive_publisher().is_some_and(|p| name::match_name(p, &name).is_some()) {
+                    descend_publisher(&path, ctx, out, user_data);
+                }
             }
             continue;
         }
@@ -167,7 +174,7 @@ fn root_name_signal(name: &str, ctx: &Context) -> Option<Signal> {
     ctx.distinctive_publisher().and_then(|p| name::match_name(p, name)).map(Signal::PublisherName)
 }
 
-fn is_empty_dir(path: &Path) -> bool {
+pub(super) fn is_empty_dir(path: &Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
 }
 

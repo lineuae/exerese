@@ -1,13 +1,16 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::{Interface, PCWSTR};
+use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED, STGM_READ,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHGetKnownFolderPath, ShellLink, FOLDERID_Desktop, FOLDERID_PublicDesktop,
+    KNOWN_FOLDER_FLAG,
+};
 
 pub struct Shortcut {
     pub lnk: PathBuf,
@@ -23,20 +26,29 @@ pub fn start_menu_shortcuts() -> Vec<Shortcut> {
 /// Menu Démarrer, Bureau (utilisateur + public) et SendTo : toutes les zones
 /// de raccourcis que l'instantané et le scan couvrent.
 pub fn all_shortcuts() -> Vec<Shortcut> {
+    collect(&shortcut_roots())
+}
+
+/// Les racines de raccourcis elles-mêmes — jamais des cibles de retrait, la
+/// garde du scan s'en sert pour les interdire et y arrêter la passe des
+/// parents vides.
+pub fn shortcut_roots() -> Vec<PathBuf> {
     let mut roots = start_menu_roots();
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        roots.push(Path::new(&profile).join("Desktop"));
-    }
-    if let Ok(public) = std::env::var("PUBLIC") {
-        roots.push(Path::new(&public).join("Desktop"));
-    }
+    // Le Bureau réel passe par le dossier connu : OneDrive (Known Folder Move)
+    // le déplace hors de %USERPROFILE%\Desktop sur beaucoup de machines.
+    let user_desktop = known_folder(&FOLDERID_Desktop)
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|p| Path::new(&p).join("Desktop")));
+    let public_desktop = known_folder(&FOLDERID_PublicDesktop)
+        .or_else(|| std::env::var("PUBLIC").ok().map(|p| Path::new(&p).join("Desktop")));
+    roots.extend(user_desktop);
+    roots.extend(public_desktop);
     if let Ok(appdata) = std::env::var("APPDATA") {
         roots.push(Path::new(&appdata).join(r"Microsoft\Windows\SendTo"));
     }
-    collect(&roots)
+    roots
 }
 
-fn start_menu_roots() -> Vec<PathBuf> {
+pub fn start_menu_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for base in ["APPDATA", "ProgramData"] {
         if let Ok(root) = std::env::var(base) {
@@ -44,6 +56,51 @@ fn start_menu_roots() -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+/// Les racines de zone communes au résolveur d'inventaire et à la garde du scan :
+/// jamais des cibles de retrait, seulement des repères qu'aucun des deux ne
+/// propose entiers. La liste des dossiers vit ici une seule fois ; chaque appelant
+/// les canonise avec sa propre fonction et y ajoute ses extras (Bureau, %TEMP%,
+/// racines de raccourcis).
+pub fn user_zone_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for var in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "PUBLIC",
+    ] {
+        if let Ok(v) = std::env::var(var) {
+            roots.push(PathBuf::from(v));
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if let Some(parent) = Path::new(&appdata).parent() {
+            roots.push(parent.join("LocalLow"));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(Path::new(&local).join("Programs"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        for shell in ["Documents", "Downloads"] {
+            roots.push(Path::new(&profile).join(shell));
+        }
+    }
+    roots
+}
+
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let value = path.to_string().ok();
+        CoTaskMemFree(Some(path.0 as *const _));
+        value.filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
 }
 
 /// Résout les cibles de tous les .lnk sous les racines données. Ne suit jamais

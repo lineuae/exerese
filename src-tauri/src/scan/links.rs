@@ -32,4 +32,39 @@ pub fn find(seed: &ScanSeed, ctx: &Context, out: &mut Vec<Candidate>) {
         }
         out.push(c);
     }
+    empty_menu_folders(ctx, out);
+}
+
+/// Le dossier de menu Démarrer au nom du programme, resté **vide** : les bons
+/// désinstalleurs retirent leurs .lnk mais oublient souvent leur dossier. Vide
+/// (0 entrée) et nommé d'après l'app, il n'y a rien à y perdre.
+fn empty_menu_folders(ctx: &Context, out: &mut Vec<Candidate>) {
+    for root in shortcuts::start_menu_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(m) = name::match_name(&ctx.app, &name) else {
+                continue;
+            };
+            if !super::files::is_empty_dir(&entry.path()) {
+                continue;
+            }
+            out.push(
+                Candidate::new(
+                    ResidueKind::Folder,
+                    Category::Shortcuts,
+                    entry.path().to_string_lossy().to_string(),
+                    name.clone(),
+                )
+                .signal(Signal::Name(m))
+                .signal(Signal::EmptyInstallRoot)
+                .compared(name),
+            );
+        }
+    }
 }

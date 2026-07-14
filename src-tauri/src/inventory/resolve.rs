@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::ApplicationInstallationAndServicing::MsiGetProductInfoW;
 
 use super::{IconSource, LocationSource, Origin, Program};
@@ -23,18 +24,12 @@ pub struct Resolver {
 
 impl Resolver {
     pub fn new() -> Resolver {
-        let mut zone_roots = Vec::new();
-        for var in [
-            "ProgramFiles",
-            "ProgramFiles(x86)",
-            "ProgramData",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "USERPROFILE",
-        ] {
-            if let Ok(v) = std::env::var(var) {
-                zone_roots.push(canon(&v));
-            }
+        let mut zone_roots: Vec<String> =
+            shortcuts::user_zone_roots().iter().map(|p| canon(&p.to_string_lossy())).collect();
+        // Le Bureau sous sa forme classique suffit ici ; la garde du scan, elle,
+        // le résout aussi via le dossier connu (OneDrive) — inutile au résolveur.
+        if let Ok(v) = std::env::var("USERPROFILE") {
+            zone_roots.push(format!(r"{}\desktop", canon(&v)));
         }
         Resolver {
             app_paths: app_paths_index(),
@@ -110,6 +105,7 @@ impl Resolver {
         if !Path::new(&cleaned).is_dir() {
             return None;
         }
+        let cleaned = long_path(&cleaned).unwrap_or(cleaned);
         let low = canon(&cleaned);
         if self.zone_roots.iter().any(|root| *root == low) {
             return None;
@@ -253,8 +249,15 @@ fn is_orphan(program: &Program) -> bool {
 }
 
 /// Extrait le chemin d'exécutable revendiqué par une ligne de commande,
-/// qu'il existe encore ou non.
+/// qu'il existe encore ou non. Un chemin court 8.3 encore présent sur disque
+/// est redéployé en chemin long : les comparaisons canoniques du scan ne
+/// voient jamais `PROGRA~1`.
 pub fn parse_command_exe(command: &str) -> Option<String> {
+    let exe = parse_command_exe_raw(command)?;
+    Some(long_path(&exe).unwrap_or(exe))
+}
+
+fn parse_command_exe_raw(command: &str) -> Option<String> {
     let command = expand_env(command.trim());
     if command.is_empty() {
         return None;
@@ -289,6 +292,23 @@ pub fn is_msiexec(exe: &str) -> bool {
     Path::new(exe)
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("msiexec"))
+}
+
+/// La forme longue d'un chemin court 8.3 (`C:\PROGRA~1\…`), si la cible existe
+/// encore. Les UninstallString et ImagePath d'installeurs anciens en portent ;
+/// non redéployés, ils échappent à toute comparaison canonique.
+fn long_path(path: &str) -> Option<String> {
+    if !path.contains('~') {
+        return None;
+    }
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 512];
+    let mut n = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+    if n as usize > buf.len() {
+        buf = vec![0u16; n as usize];
+        n = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+    }
+    (n > 0 && (n as usize) <= buf.len()).then(|| String::from_utf16_lossy(&buf[..n as usize]))
 }
 
 fn parent_of(path: &str) -> Option<String> {

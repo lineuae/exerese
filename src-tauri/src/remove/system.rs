@@ -130,7 +130,9 @@ unsafe fn delete_service(name: &str) -> Result<(), OpError> {
 
 unsafe fn service_exists(name: &str) -> bool {
     let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else {
-        return false;
+        // SCM injoignable : impossible de prouver l'absence — on suppose le
+        // service présent, le retrait qui suit portera sa propre erreur.
+        return true;
     };
     let wname = wide(name);
     let exists = OpenServiceW(scm, PCWSTR(wname.as_ptr()), SERVICE_QUERY_STATUS)
@@ -181,7 +183,9 @@ unsafe fn delete_task(full: &str) -> Result<(), OpError> {
 
 unsafe fn task_exists(full: &str) -> bool {
     let Some(service) = task_service() else {
-        return false;
+        // Planificateur injoignable : on suppose la tâche présente plutôt que de
+        // journaliser « déjà absent » sans l'avoir constaté.
+        return true;
     };
     let (folder, leaf) = split_task(full);
     service

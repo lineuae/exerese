@@ -143,6 +143,11 @@ fn well_known_dirs() -> Vec<String> {
             dirs.push(format!(r"{profile}\{}", shell.to_lowercase()));
         }
     }
+    if let Some(public) = env_canon("PUBLIC") {
+        for shell in ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"] {
+            dirs.push(format!(r"{public}\{}", shell.to_lowercase()));
+        }
+    }
     dirs
 }
 

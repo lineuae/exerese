@@ -130,7 +130,16 @@ fn value_line(name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> String {
     const REG_BINARY: u32 = 3;
     const REG_DWORD: u32 = 4;
     let rhs = match kind.0 {
-        REG_SZ => format!("\"{}\"", escape(&utf16_to_string(data))),
+        REG_SZ => {
+            let text = utf16_to_string(data);
+            // Un caractère de contrôle (\r, \n…) est irreprésentable dans une chaîne
+            // quotée du format .reg : repli sur hex(1), que reg import relit fidèlement.
+            if text.chars().any(char::is_control) {
+                format!("hex(1):{}", hex_bytes(data))
+            } else {
+                format!("\"{}\"", escape(&text))
+            }
+        }
         REG_DWORD if data.len() >= 4 => {
             format!("dword:{:08x}", u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
         }
@@ -184,6 +193,13 @@ mod tests {
     fn value_line_dword() {
         let line = value_line("Flags", REG_VALUE_TYPE(4), &1u32.to_le_bytes());
         assert_eq!(line, r#""Flags"=dword:00000001"#);
+    }
+
+    #[test]
+    fn value_line_chaine_avec_controle_passe_en_hex() {
+        // Un \r\n dans la donnée casserait la ligne du .reg : hex(1) le préserve.
+        let line = value_line("L", REG_VALUE_TYPE(1), &utf16le("a\r\nb"));
+        assert!(line.starts_with(r#""L"=hex(1):"#), "{line}");
     }
 
     #[test]

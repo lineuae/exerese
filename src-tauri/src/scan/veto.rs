@@ -76,17 +76,26 @@ impl Guard {
         let machine_zones: Vec<String> =
             ["ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|v| env_canon(v)).collect();
 
-        let mut zone_roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP"]
+        let mut zone_roots: Vec<String> = crate::shortcuts::user_zone_roots()
             .iter()
-            .filter_map(|v| env_canon(v))
+            .filter_map(|p| {
+                let dir = canon(&p.to_string_lossy());
+                (!dir.is_empty()).then_some(dir)
+            })
             .collect();
-        if let Some(appdata) = env_canon("APPDATA") {
-            if let Some(parent) = std::path::Path::new(&appdata).parent() {
-                zone_roots.push(canon(&parent.join("LocalLow").to_string_lossy()));
-            }
+        // %TEMP% : le résolveur l'écarte autrement (jamais un dossier d'install) ;
+        // la garde, elle, refuse simplement qu'on le propose entier.
+        if let Some(temp) = env_canon("TEMP") {
+            zone_roots.push(temp);
         }
-        if let Some(profile) = env_canon("USERPROFILE") {
-            zone_roots.push(format!(r"{profile}\documents"));
+        // Les racines de raccourcis (menu Démarrer, Bureaux — dossier connu, donc
+        // OneDrive compris —, SendTo) : jamais proposées entières, et la passe des
+        // parents vides du retrait s'y arrête.
+        for root in crate::shortcuts::shortcut_roots() {
+            let dir = canon(&root.to_string_lossy());
+            if !dir.is_empty() {
+                zone_roots.push(dir);
+            }
         }
 
         Guard {
@@ -99,24 +108,30 @@ impl Guard {
         }
     }
 
-    /// Emplacement qu'on n'ajoute jamais, quel que soit le score : sous
-    /// C:\Windows, une racine de lecteur nue, ou la racine nue d'une zone.
-    /// Écarté en silence (jamais montré, pas même « protégé »).
+    /// Emplacement qu'on n'ajoute jamais, quel que soit le score. Fichiers : sous
+    /// C:\Windows, une racine de lecteur nue, ou la racine nue d'une zone. Registre :
+    /// une ruche, une clé trop haute ou un conteneur partagé (le retrait vise la clé
+    /// d'un programme, jamais SOFTWARE ou Classes). Écarté en silence (jamais
+    /// montré, pas même « protégé »).
     pub fn forbidden(&self, kind: ResidueKind, path: &str) -> bool {
-        // Seuls les chemins de fichiers ont des zones interdites ; une clé de
-        // registre ou un objet système (dont le « chemin » est un nom de service)
-        // ne s'y mesure pas.
-        if !matches!(kind, ResidueKind::Folder | ResidueKind::File | ResidueKind::Shortcut) {
-            return false;
+        match kind {
+            ResidueKind::Folder | ResidueKind::File | ResidueKind::Shortcut => {
+                let low = canon(path);
+                if low.len() <= 3 {
+                    return true;
+                }
+                if !self.windir.is_empty() && under(&low, &self.windir) {
+                    return true;
+                }
+                self.zone_roots.contains(&low)
+            }
+            ResidueKind::RegistryKey | ResidueKind::RegistryValue => {
+                forbidden_registry(kind, path)
+            }
+            // Le « chemin » d'un objet système est un nom de service ou de tâche :
+            // il ne se mesure à aucune zone.
+            _ => false,
         }
-        let low = canon(path);
-        if low.len() <= 3 {
-            return true;
-        }
-        if !self.windir.is_empty() && under(&low, &self.windir) {
-            return true;
-        }
-        self.zone_roots.contains(&low)
     }
 
     /// Un autre programme installé porte exactement ce nom : le résidu pourrait
@@ -153,6 +168,45 @@ impl Guard {
 /// `low` est le chemin `base` lui-même ou situé dessous.
 fn under(low: &str, base: &str) -> bool {
     low == base || low.starts_with(&format!("{base}\\"))
+}
+
+/// Une clé ne se supprime jamais trop haut : la ruche, `SOFTWARE` ou un conteneur
+/// partagé (Classes, CurrentVersion, Run, Uninstall…) sont interdits en tant que
+/// clés. Une valeur, elle, vit légitimement dans un conteneur partagé (Run,
+/// OpenWithProgids) — seul son chemin doit être une clé lisible du périmètre.
+fn forbidden_registry(kind: ResidueKind, display: &str) -> bool {
+    let Some((_, sub)) = crate::registry::split_display(display) else {
+        return true;
+    };
+    if kind == ResidueKind::RegistryValue {
+        return false;
+    }
+    // `wow6432node` n'est qu'une couche de redirection : on la replie sur
+    // `software\…` pour ne tenir la liste des conteneurs qu'une fois. Le `filter`
+    // garde la frontière — `wow6432nodefoo` n'est pas replié —, et la racine nue
+    // `software\wow6432node` retombe sur le garde-fou « moins de 2 segments ».
+    let low = sub.to_lowercase();
+    let folded = low
+        .strip_prefix(r"software\wow6432node")
+        .filter(|rest| rest.is_empty() || rest.starts_with('\\'))
+        .map(|rest| format!("software{rest}"));
+    let low = folded.unwrap_or(low);
+    if low.split('\\').filter(|s| !s.is_empty()).count() < 2 {
+        return true;
+    }
+    const CONTAINERS: &[&str] = &[
+        r"software\classes",
+        r"software\microsoft",
+        r"software\microsoft\windows",
+        r"software\microsoft\windows\currentversion",
+        r"software\microsoft\windows\currentversion\uninstall",
+        r"software\microsoft\windows\currentversion\app paths",
+        r"software\microsoft\windows\currentversion\run",
+        r"software\microsoft\windows\currentversion\runonce",
+        r"software\microsoft\windows nt",
+        r"software\microsoft\windows nt\currentversion",
+    ];
+    CONTAINERS.contains(&low.as_str())
 }
 
 fn is_runtime(name: &str) -> bool {

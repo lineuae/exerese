@@ -261,6 +261,9 @@ pub fn history() -> Result<Vec<OperationRecord>, String> {
 pub fn elevate_operation(operation_id: String) -> Result<OperationRecord, String> {
     let op_dir = crate::appdata::dir("operations")?.join(&operation_id);
     let record = journal::read(&op_dir).ok_or_else(|| "Opération introuvable.".to_string())?;
+    if record.undone_at.is_some() {
+        return Err("Ce nettoyage a été annulé — plus rien à reprendre.".into());
+    }
     if !record.items.iter().any(|i| i.status == ItemStatus::NeedsElevation) {
         return Err("Aucun élément n'attend les droits administrateur.".into());
     }
@@ -330,23 +333,25 @@ fn status_from(err: OpError) -> ItemStatus {
     }
 }
 
-/// La passe finale : un dossier d'éditeur (`…\Adobe`) devenu vide après le
-/// retrait de ses sous-dossiers part à son tour — mais seulement s'il est
+/// La passe finale : un dossier d'éditeur (`…\Adobe`) ou de menu Démarrer devenu
+/// vide après le retrait de son contenu part à son tour — mais seulement s'il est
 /// réellement vide et jamais une racine de zone (la garde le refuse).
 fn sweep_empty_parents_collect(
     items: &[ItemOutcome],
     guard: &Guard,
     recycler: &files::Recycler,
 ) -> Vec<ItemOutcome> {
-    // On part des parents des dossiers recyclés, puis on **remonte** : retirer un
-    // sous-dossier peut vider son parent, qui peut à son tour vider le sien
-    // (`…\VideoLAN\VLC` retiré → `…\VideoLAN` vide → balayé). On ne recycle qu'un
-    // dossier réellement vide (0 entrée, jamais un dossier qui abrite encore autre
-    // chose) et jamais une racine de zone (la garde la refuse) : le balayage
-    // s'arrête donc de lui-même à `Program Files`, `%TEMP%`, etc.
+    // On part des parents de tout ce qui a été recyclé (dossiers, fichiers,
+    // raccourcis), puis on **remonte** : retirer un sous-dossier peut vider son
+    // parent, qui peut à son tour vider le sien (`…\VideoLAN\VLC` retiré →
+    // `…\VideoLAN` vide → balayé ; les .lnk de `…\Programs\MonApp` retirés →
+    // MonApp vide → balayé). On ne recycle qu'un dossier réellement vide (0
+    // entrée, jamais un dossier qui abrite encore autre chose) et jamais une
+    // racine de zone (la garde la refuse) : le balayage s'arrête donc de lui-même
+    // à `Program Files`, `%TEMP%`, au Bureau, aux racines du menu Démarrer, etc.
     let mut frontier: BTreeSet<String> = items
         .iter()
-        .filter(|oc| oc.status == ItemStatus::Recycled && oc.kind == ResidueKind::Folder)
+        .filter(|oc| oc.status == ItemStatus::Recycled)
         .filter_map(|oc| Path::new(&oc.path).parent().map(|p| p.to_string_lossy().to_string()))
         .collect();
     let mut extra = Vec::new();
@@ -366,7 +371,7 @@ fn sweep_empty_parents_collect(
                 kind: ResidueKind::Folder,
                 category: Category::Files,
                 path: dir,
-                label: "Dossier d'éditeur devenu vide".into(),
+                label: "Dossier devenu vide après le retrait".into(),
                 value_name: None,
                 status: ItemStatus::Recycled,
                 backup: None,

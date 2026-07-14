@@ -39,7 +39,12 @@ pub fn expand_env(s: &str) -> String {
     }
     let src = wide(s);
     let mut buf = vec![0u16; 1024];
-    let n = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), Some(&mut buf)) };
+    let mut n = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), Some(&mut buf)) };
+    if n as usize > buf.len() {
+        // Trop long pour le tampon : n porte la taille requise, on retente.
+        buf = vec![0u16; n as usize];
+        n = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), Some(&mut buf)) };
+    }
     if n == 0 || n as usize > buf.len() {
         return s.to_string();
     }
