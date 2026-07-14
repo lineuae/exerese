@@ -1,6 +1,6 @@
 {
   "name": "exerese",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Désinstallation complète sous Windows : tout retirer, ne rien toucher d'autre.",
   "type": "module",
   "license": "MIT",
