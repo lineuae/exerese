@@ -42,7 +42,16 @@ impl Resolver {
 
     pub fn resolve(&mut self, program: &mut Program) {
         program.orphan = is_orphan(program);
+        self.resolve_dir(program);
+        // À défaut de DisplayIcon, found() a posé l'icône sur l'exécutable
+        // principal du dossier résolu ; sans dossier, on tente en dernier
+        // recours l'exe encore présent de la commande de désinstallation.
+        if program.icon.is_none() {
+            program.icon = command_exe_icon(program);
+        }
+    }
 
+    fn resolve_dir(&mut self, program: &mut Program) {
         if let Some(raw) = program.install_dir.take() {
             if let Some(dir) = self.validate_dir(&raw) {
                 self.found(program, dir, LocationSource::InstallLocation);
@@ -90,6 +99,9 @@ impl Resolver {
     }
 
     fn found(&self, program: &mut Program, dir: String, source: LocationSource) {
+        if program.icon.is_none() {
+            program.icon = best_exe_icon(&dir, &program.name);
+        }
         program.install_dir = Some(dir);
         program.install_dir_source = Some(source);
     }
@@ -329,4 +341,108 @@ fn tokens(s: &str) -> Vec<String> {
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// L'exécutable le plus vraisemblablement porteur de l'icône du programme dans
+/// son dossier d'installation : le plus gros .exe qui n'est pas un utilitaire
+/// (installeur, désinstalleur, gestionnaire de plantage…), le nom du programme
+/// départageant. Rien si le dossier n'offre que de tels utilitaires — la
+/// pastille neutre vaut mieux qu'une fausse icône.
+fn best_exe_icon(dir: &str, name: &str) -> Option<IconSource> {
+    let root = Path::new(dir);
+    let mut exes: Vec<(String, u64)> = Vec::new();
+    collect_exes(root, &mut exes);
+    let mut best = best_of(&exes, name);
+    // Squirrel & co. (Discord, Slack, Teams…) laissent un Update.exe à la racine
+    // et rangent l'exe applicatif dans app-<version>\ ; quand la racine ne donne
+    // rien d'exploitable, on descend d'un cran dans ses sous-dossiers.
+    if best.is_none() {
+        for sub in child_dirs(root, 24) {
+            collect_exes(&sub, &mut exes);
+        }
+        best = best_of(&exes, name);
+    }
+    best
+}
+
+fn best_of(exes: &[(String, u64)], name: &str) -> Option<IconSource> {
+    let flat = flatten(name);
+    let toks = tokens(name);
+    let (_, path) = exes
+        .iter()
+        .map(|(path, size)| (icon_score(path, &flat, &toks, *size), path))
+        .filter(|(score, _)| *score > i64::MIN)
+        .max_by(|a, b| a.0.cmp(&b.0))?;
+    Some(IconSource::File { path: path.clone(), index: 0 })
+}
+
+fn child_dirs(dir: &Path, cap: usize) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| e.path())
+        .take(cap)
+        .collect()
+}
+
+/// Dernier recours quand aucun dossier n'a été résolu : l'exe encore présent de
+/// la commande de désinstallation, sauf s'il n'est qu'un désinstalleur.
+fn command_exe_icon(program: &Program) -> Option<IconSource> {
+    let command = program
+        .quiet_uninstall_string
+        .as_deref()
+        .or(program.uninstall_string.as_deref())?;
+    let exe = parse_command_exe(command)?;
+    if is_msiexec(&exe) || !Path::new(&exe).is_file() {
+        return None;
+    }
+    (icon_score(&exe, "", &[], 0) > i64::MIN).then_some(IconSource::File { path: exe, index: 0 })
+}
+
+fn collect_exes(dir: &Path, out: &mut Vec<(String, u64)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(600) {
+        let path = entry.path();
+        let is_exe = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !is_exe {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        out.push((path.to_string_lossy().to_string(), size));
+    }
+}
+
+/// Note un exe comme candidat-icône : sa taille (l'exe principal est presque
+/// toujours le plus volumineux) plus un fort bonus si son nom rappelle le
+/// programme. `i64::MIN` écarte définitivement les utilitaires connus.
+fn icon_score(path: &str, flat: &str, toks: &[String], size: u64) -> i64 {
+    const BLOCK: &[&str] = &[
+        "setup", "install", "installer", "update", "updater", "crashpad_handler", "crashhandler",
+        "crashreporter", "vcredist", "vc_redist", "dxsetup", "dxwebsetup", "elevation_service",
+        "notification_helper",
+    ];
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let bare = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    if stem.starts_with("unins") || BLOCK.contains(&bare) || BLOCK.contains(&stem.as_str()) {
+        return i64::MIN;
+    }
+    let mut score = (size / 1024) as i64;
+    if toks.iter().any(|t| t == &stem) || flatten(&stem) == *flat {
+        score += 500_000;
+    } else if bare.len() >= 4 && !flat.is_empty() && flat.contains(bare) {
+        score += 200_000;
+    }
+    score
 }

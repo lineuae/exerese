@@ -254,6 +254,30 @@ mod tests {
             assert!(uri.len() > 200, "png suspicieusement vide");
         }
     }
+
+    /// Bout en bout : les sources résolues pour l'inventaire réel donnent bien
+    /// des images — preuve que le repli sur l'exécutable principal fonctionne,
+    /// pas seulement le DisplayIcon.
+    #[test]
+    fn icones_des_programmes_installes() {
+        let _serial = crate::testlock::serial();
+        let inventory = crate::inventory::collect().unwrap();
+        let sample: Vec<IconQuery> = inventory
+            .programs
+            .iter()
+            .filter(|p| p.icon.is_some())
+            .take(24)
+            .map(|p| IconQuery { id: p.id.clone(), source: p.icon.clone().unwrap() })
+            .collect();
+        let asked = sample.len();
+        assert!(asked > 0, "aucun programme n'a de source d'icône");
+        let out = load(sample).unwrap();
+        println!("icônes programmes : {} / {} extraites", out.len(), asked);
+        for uri in out.values() {
+            assert!(uri.starts_with("data:image/"), "pas un data URI image");
+        }
+        assert!(out.len() * 3 >= asked * 2, "plus d'un tiers des icônes échouent");
+    }
 }
 
 fn base64(data: &[u8]) -> String {

@@ -125,6 +125,22 @@ mod tests {
             registry.iter().filter(|p| p.install_dir.is_none()).count(),
         );
         println!("orphelins : {}", programs.iter().filter(|p| p.orphan).count());
+        let with_icon = programs.iter().filter(|p| p.icon.is_some()).count();
+        println!(
+            "icônes : {} / {} programmes ont une source ({} sans)",
+            with_icon,
+            programs.len(),
+            programs.len() - with_icon
+        );
+        println!("--- sans source d'icône ---");
+        for p in programs.iter().filter(|p| p.icon.is_none()) {
+            println!(
+                "  {} | {:?} | dir {}",
+                p.name,
+                p.origin as u8,
+                p.install_dir.as_deref().unwrap_or("-")
+            );
+        }
         for warning in &inventory.warnings {
             println!("avertissement : {warning}");
         }
