@@ -49,8 +49,8 @@ exerese/
 │   │                         Uninstall.svelte : overlay de désinstallation (confirmer → suivre → terminé → revue)
 │   │                         Review.svelte : revue puis retrait réversible réel (confirmer → travail → récapitulatif par état → annuler) ; retrait ouvert au nettoyage et au retrait forcé, jamais à l'aperçu (mode : cleanup | preview | forced)
 │   │                         History.svelte : historique des nettoyages (journal relu, cartes dépliables, annuler / ouvrir la corbeille)
-│   │                         Settings.svelte : réglages (overlay depuis l'engrenage) — point de restauration par défaut, analyse des traces, accès aux journaux
-│   └── routes/               +page : inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé ; Historique et Réglages (engrenage) dans l'en-tête
+│   │                         Settings.svelte : réglages (panneau du rail) — point de restauration par défaut, analyse des traces, accès aux journaux
+│   └── routes/               +page : rail persistant (Inventaire · Historique · Réglages) commutant l'aire principale en place ; inventaire — table triable + panneau de détail (Désinstaller · Analyser les résidus · Retrait forcé pour un orphelin) ; entrée « Retrait forcé » en tête (dossier / exe pointé) pour un portable non listé ; Historique et Réglages en panneaux intégrés, Revue et Désinstallation en surface
 ├── src-tauri/
 │   ├── tauri.conf.json       fenêtre unique, CSP stricte, bundle NSIS par-utilisateur (éditeur / licence / URL → entrée Uninstall exemplaire, installation sans admin)
 │   ├── capabilities/         minimales : core:default + dialog + opener
