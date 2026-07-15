@@ -1,6 +1,6 @@
 [package]
 name = "exerese"
-version = "1.0.0"
+version = "1.1.0"
 description = "Désinstallation complète sous Windows : tout retirer, ne rien toucher d'autre."
 authors = ["linel"]
 edition = "2021"
