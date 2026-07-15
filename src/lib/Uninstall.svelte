@@ -118,7 +118,7 @@
       </div>
       {#if step !== "launching"}
         <button
-          class="-mr-1 shrink-0 rounded-md p-1 text-faint hover:bg-raised hover:text-text"
+          class="btn btn-quiet -mr-1 shrink-0 p-1"
           onclick={dismiss}
           title="Fermer (Échap)"
           aria-label="Fermer"
@@ -190,44 +190,44 @@
     <div class="flex justify-end gap-2 border-t border-edge px-6 py-4">
       {#if step === "confirm"}
         <button
-          class="rounded-md border border-edge px-3.5 py-1.5 text-dim hover:bg-raised hover:text-text"
+          class="btn btn-ghost px-3.5 py-1.5"
           onclick={dismiss}
         >
           Annuler
         </button>
         <button
-          class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
+          class="btn btn-gold px-3.5 py-1.5"
           onclick={primary}
         >
           Lancer la désinstallation
         </button>
       {:else if step === "launching"}
-        <button disabled class="rounded-md border border-edge px-3.5 py-1.5 text-faint">
+        <button disabled class="btn btn-ghost px-3.5 py-1.5 text-faint">
           Lancement…
         </button>
       {:else if step === "watching"}
         <button
-          class="rounded-md border border-edge px-3.5 py-1.5 text-dim hover:bg-raised hover:text-text"
+          class="btn btn-ghost px-3.5 py-1.5"
           onclick={dismiss}
         >
           Annuler le suivi
         </button>
       {:else if step === "done"}
         <button
-          class="rounded-md border border-edge px-3.5 py-1.5 text-dim hover:bg-raised hover:text-text"
+          class="btn btn-ghost px-3.5 py-1.5"
           onclick={() => onClose(true)}
         >
           Fermer
         </button>
         <button
-          class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
+          class="btn btn-gold px-3.5 py-1.5"
           onclick={startReview}
         >
           Rechercher les résidus
         </button>
       {:else}
         <button
-          class="rounded-md bg-accent px-3.5 py-1.5 font-medium text-accent-ink hover:bg-accent-bright"
+          class="btn btn-gold px-3.5 py-1.5"
           onclick={primary}
         >
           Fermer

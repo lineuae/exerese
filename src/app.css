@@ -1,46 +1,57 @@
 @import "tailwindcss";
 
 /*
- * Identité (phase 6) — « éclairage opératoire ». Un champ sombre froid, un seul
- * accent chaud (l'or de l'incision, de la lampe) porté par l'action, la
- * sélection et la confiance ; un rouge tenu en réserve pour le seul échec réel.
- * L'échelle de texte est fermée à quatre tailles + une pour les chemins — s'y
- * tenir, ne pas rouvrir le nuancier ni l'échelle « en attendant ».
+ * Identité « éclairage opératoire » — passe de raffinement. Le champ sombre est
+ * descendu d'un cran, un peu plus froid, et veillé par un halo d'or : l'accent
+ * unique porte l'action, la sélection et la confiance ; il éclaire aussi les
+ * arêtes (lueur, filet de lumière). Le rouge reste tenu en réserve du seul
+ * échec réel. Échelle de texte fermée (quatre tailles + une pour les chemins).
+ * Ne pas rouvrir le nuancier ni l'échelle « en attendant » quoi que ce soit.
  */
 @theme {
-  /* Le champ sombre. */
-  --color-bg: #0f1012;
-  --color-surface: #16171a;
-  --color-raised: #1e2024;
-  --color-edge: #2a2d33;
-  /* Le gris discret porte de vrais contenus lisibles (chemins, libellés méta,
-   * horodatages) : relevé pour tenir le contraste AA (~4.9:1 sur le champ), tout
-   * en restant nettement en retrait de `dim`. */
+  /* Le champ sombre, en profondeur : fond, surfaces surélevées, ligne choisie. */
+  --color-bg: #0a0b0d;
+  --color-surface: #131519;
+  --color-raised: #191c21;
+  --color-selected: #1e222a;
+  --color-edge: #2a2e36;
+  --color-edge-soft: #21242b;
+  /* Filet de lumière sur les arêtes hautes (biseau du pied, séparateur vif). */
+  --color-lume: rgba(255, 255, 255, 0.055);
+
+  /* Gris lisibles : `dim` porte le contenu secondaire, `faint` le plus discret.
+   * `faint` tient volontairement le contraste AA (~5:1 sur le champ) — il porte
+   * de vrais chemins et libellés, pas seulement du décor. */
   --color-faint: #7e828a;
-  --color-dim: #8f939b;
-  --color-text: #e8e9ec;
+  --color-dim: #9aa1aa;
+  --color-text: #edeff2;
 
-  /* L'accent or. Une seule couleur porteuse : action, sélection, confiance. */
-  --color-accent: #d9a441;
-  --color-accent-bright: #ecc069;
-  --color-accent-ink: #1c1608;
+  /* L'or de l'incision et de la lampe : action, sélection, confiance, halo. */
+  --color-accent: #e3b04c;
+  --color-accent-bright: #f4cd7d;
+  --color-accent-ink: #1a1305;
+  --color-accent-line: rgba(227, 176, 76, 0.5);
+  --color-glow: rgba(227, 176, 76, 0.16);
+  --color-glow-soft: rgba(227, 176, 76, 0.09);
 
-  /* Le rouge du seul échec réel — retrait impossible, « forcer » un process. Rare. */
-  --color-danger: #d1655a;
+  /* Le rouge du seul échec réel — retrait impossible, « forcer » un process. */
+  --color-danger: #db655b;
+  --color-danger-glow: rgba(219, 101, 91, 0.14);
 
-  /* Échelle fermée : méta · corps · sous-titre · titre d'écran, + mono pour les chemins. */
+  /* Échelle fermée : méta · corps · sous-titre · titre d'écran, + mono chemins. */
   --text-meta: 0.6875rem;
   --text-meta--line-height: 1rem;
   --text-body: 0.8125rem;
   --text-body--line-height: 1.2rem;
   --text-head: 0.9375rem;
   --text-head--line-height: 1.3rem;
-  --text-title: 1.1875rem;
-  --text-title--line-height: 1.4rem;
+  --text-title: 1.375rem;
+  --text-title--line-height: 1.75rem;
   --text-mono: 0.75rem;
   --text-mono--line-height: 1.1rem;
 
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 
   /* Battement d'un procédé vivant (scan, retrait) — l'accent qui respire. */
@@ -62,7 +73,11 @@ html {
 }
 
 body {
-  @apply bg-bg font-sans text-body text-text antialiased;
+  @apply font-sans text-body text-text antialiased;
+  /* Champ sombre veillé d'un halo haut — la lampe au-dessus de l'aire opératoire. */
+  background:
+    radial-gradient(120% 80% at 50% -8%, #101319 0%, var(--color-bg) 46%),
+    var(--color-bg);
   /* Chrome d'app desktop : pas de sélection de texte par défaut, les champs la réactivent. */
   user-select: none;
   cursor: default;
@@ -76,7 +91,7 @@ textarea {
 
 /* Navigation clavier : un liseré or discret, jamais au survol souris. */
 :focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline: 2px solid var(--color-accent-line);
   outline-offset: 2px;
   border-radius: 3px;
 }
@@ -87,4 +102,85 @@ textarea:focus-visible {
 
 ::selection {
   background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
+/* Barres de défilement fines, dans le ton du champ. */
+::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+::-webkit-scrollbar-thumb {
+  background: #23272e;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #30353d;
+  background-clip: padding-box;
+}
+
+/*
+ * Boutons — repris tels quels du concept : l'or porte l'action primaire (halo
+ * discret sous la touche), le reste s'efface. La taille reste aux appelants.
+ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.44rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    border-color 0.14s,
+    box-shadow 0.14s;
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.btn-ghost {
+  border-color: var(--color-edge);
+  color: var(--color-dim);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+.btn-quiet {
+  color: var(--color-dim);
+}
+.btn-quiet:hover:not(:disabled) {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+.btn-gold {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 18px -8px var(--color-glow);
+}
+.btn-gold:hover:not(:disabled) {
+  background: var(--color-accent-bright);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 22px -8px var(--color-glow);
+}
+.btn-danger {
+  color: var(--color-danger);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--color-danger-glow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

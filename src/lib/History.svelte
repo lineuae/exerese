@@ -1,12 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { fade } from "svelte/transition";
   import { elevateOperation, listOperations, openRecycleBin, undoOperation } from "$lib/api";
-  import { focusTrap } from "$lib/focusTrap";
   import { formatDateTime } from "$lib/format";
   import type { ItemState, OperationRecord } from "$lib/types";
-
-  let { onClose }: { onClose: () => void } = $props();
 
   let ops = $state<OperationRecord[]>([]);
   let phase = $state<"loading" | "ready" | "failed">("loading");
@@ -101,63 +97,34 @@
   onMount(load);
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      onClose();
-    }
-  }}
-/>
-
-<div
-  class="fixed inset-0 z-40 flex flex-col bg-bg"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Historique des nettoyages"
-  tabindex="-1"
-  in:fade={{ duration: 130 }}
-  use:focusTrap
->
-  <header class="flex items-start justify-between gap-6 px-7 pb-4 pt-5">
+<div class="flex h-full flex-col">
+  <div class="flex items-end justify-between gap-6 px-[26px] pb-4 pt-[22px]">
     <div>
-      <h1 class="text-title font-semibold tracking-tight">Historique des nettoyages</h1>
-      <p class="mt-1 text-dim">
+      <h1 class="font-display text-title font-semibold tracking-[-0.02em]">Historique</h1>
+      <p class="mt-1.5 text-dim">
         {#if phase === "ready" && ops.length}
-          {ops.length} opération{ops.length > 1 ? "s" : ""}
-          {#if notice}<span class="text-faint"> · {notice}</span>{/if}
+          {ops.length} nettoyage{ops.length > 1 ? "s" : ""} — item par item, annulable tant que la
+          corbeille tient{#if notice}<span class="text-faint"> · {notice}</span>{/if}
         {:else}
-          &nbsp;
+          Chaque nettoyage, item par item — annulable tant que la corbeille tient.
         {/if}
       </p>
     </div>
-    <button
-      class="-mr-1 shrink-0 rounded-md p-1.5 text-faint hover:bg-raised hover:text-text"
-      onclick={onClose}
-      title="Fermer (Échap)"
-      aria-label="Fermer"
-    >
-      <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-        <path d="M4 4l8 8M12 4l-8 8" />
-      </svg>
-    </button>
-  </header>
+  </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto border-t border-edge">
+  <div class="min-h-0 flex-1 overflow-y-auto border-t border-edge-soft px-[26px] pb-8 pt-1">
     {#if phase === "loading"}
-      <div class="flex items-center justify-center gap-3 px-7 py-20 text-dim">
+      <div class="flex items-center justify-center gap-3 py-20 text-dim">
         <span class="h-2 w-2 rounded-full bg-accent animate-breathe"></span>
         Lecture du journal…
       </div>
     {:else if phase === "failed"}
-      <div class="flex flex-col items-center px-7 py-20 text-center">
+      <div class="flex flex-col items-center py-20 text-center">
         <p class="max-w-md text-dim">{error}</p>
-        <button onclick={load} class="mt-4 rounded-md border border-edge px-3 py-1.5 hover:bg-raised">
-          Réessayer
-        </button>
+        <button onclick={load} class="btn btn-ghost mt-4 px-3 py-1.5">Réessayer</button>
       </div>
     {:else if ops.length === 0}
-      <div class="flex flex-col items-center justify-center px-7 py-24 text-center">
+      <div class="flex flex-col items-center justify-center py-24 text-center">
         <span class="mb-4 flex h-11 w-11 items-center justify-center rounded-full border border-edge text-faint">
           <svg viewBox="0 0 16 16" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.3">
             <circle cx="8" cy="8" r="6" />
@@ -171,19 +138,23 @@
         </p>
       </div>
     {:else}
-      <div class="mx-auto max-w-3xl space-y-3 px-7 py-6">
+      <div class="mx-auto max-w-3xl">
         {#each ops as op (op.id)}
-          <section class="overflow-hidden rounded-lg border border-edge bg-surface">
-            <button
-              class="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-raised"
-              onclick={() => toggle(op.id)}
-            >
-              <span class="inline-block leading-none text-faint transition-transform duration-150 {expanded[op.id] ? 'rotate-90' : ''}">›</span>
+          <section
+            class="mt-3 overflow-hidden rounded-xl border border-edge-soft bg-surface shadow-[inset_0_1px_0_var(--color-lume)]"
+          >
+            <button class="flex w-full items-center gap-3 px-[18px] py-3.5 text-left hover:bg-raised" onclick={() => toggle(op.id)}>
+              <span
+                class="h-2 w-2 shrink-0 rounded-full {op.undoneAt
+                  ? 'bg-faint'
+                  : 'bg-accent shadow-[0_0_9px_var(--color-glow)]'}"
+                title={op.undoneAt ? "Annulé" : "Réversible"}
+              ></span>
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2">
-                  <span class="truncate text-text" title={op.target.name}>{op.target.name}</span>
+                  <span class="truncate text-head font-semibold text-text" title={op.target.name}>{op.target.name}</span>
                   {#if op.undoneAt}
-                    <span class="shrink-0 rounded border border-edge px-1.5 py-px text-meta uppercase tracking-[0.06em] text-faint">
+                    <span class="shrink-0 rounded-[5px] border border-edge px-1.5 py-px text-meta uppercase tracking-[0.05em] text-faint">
                       annulé
                     </span>
                   {/if}
@@ -198,13 +169,14 @@
                   </span>
                 {/each}
               </div>
+              <span class="inline-block shrink-0 leading-none text-faint transition-transform duration-150 {expanded[op.id] ? 'rotate-90' : ''}">›</span>
             </button>
 
             {#if expanded[op.id]}
-              <div class="border-t border-edge">
-                <ul class="divide-y divide-edge/40">
+              <div class="border-t border-edge-soft">
+                <ul class="divide-y divide-edge-soft">
                   {#each op.items as it (it.path + (it.valueName ?? ""))}
-                    <li class="flex gap-3 px-4 py-2">
+                    <li class="flex gap-3 px-[18px] py-2.5">
                       <span
                         class="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full {stateTone[it.status.state]}"
                         title={stateLabels[it.status.state]}
@@ -223,7 +195,7 @@
                   {/each}
                 </ul>
 
-                <div class="flex items-center justify-between gap-4 border-t border-edge px-4 py-3">
+                <div class="flex items-center justify-between gap-4 border-t border-edge-soft px-[18px] py-3">
                   <p class="min-w-0 text-faint">
                     {#if op.undoneAt}
                       Annulé le {formatDateTime(op.undoneAt)}.
@@ -236,7 +208,7 @@
                   <div class="flex shrink-0 items-center gap-2">
                     {#if recycledAny(op)}
                       <button
-                        class="rounded-md border border-edge px-3 py-1.5 text-dim hover:bg-raised hover:text-text"
+                        class="btn btn-ghost px-3 py-1.5"
                         onclick={() => openRecycleBin().catch(() => flash("La corbeille n'a pas pu être ouverte."))}
                       >
                         Ouvrir la corbeille
@@ -244,7 +216,7 @@
                     {/if}
                     {#if !op.undoneAt && removedAny(op)}
                       <button
-                        class="rounded-md border border-edge px-3 py-1.5 text-dim hover:bg-raised hover:text-text disabled:opacity-40"
+                        class="btn btn-ghost px-3 py-1.5 disabled:opacity-40"
                         disabled={undoingId === op.id}
                         onclick={() => undo(op)}
                       >
@@ -253,7 +225,7 @@
                     {/if}
                     {#if pendingElevation(op)}
                       <button
-                        class="rounded-md bg-accent px-3 py-1.5 font-medium text-accent-ink hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-60"
+                        class="btn btn-gold px-3 py-1.5 disabled:cursor-not-allowed"
                         disabled={elevatingId === op.id}
                         onclick={() => elevate(op)}
                       >

@@ -1,12 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { fade, scale } from "svelte/transition";
-  import { cubicOut } from "svelte/easing";
   import { getSettings, openLogsDir, setSettings } from "$lib/api";
-  import { focusTrap } from "$lib/focusTrap";
   import type { Settings } from "$lib/types";
-
-  let { onClose }: { onClose: () => void } = $props();
 
   let settings = $state<Settings>({ restorePointDefault: false, scanTraces: true });
   let notice = $state("");
@@ -21,7 +16,7 @@
 
   // Chaque bascule persiste aussitôt : pas de bouton « Enregistrer », l'état
   // affiché est l'état sur disque — d'où le retour arrière si l'écriture échoue.
-  async function toggle(patch: Partial<Settings>) {
+  async function persist(patch: Partial<Settings>) {
     const previous = settings;
     settings = { ...settings, ...patch };
     try {
@@ -48,95 +43,67 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onClose()} />
-
-<div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Réglages"
-  tabindex="-1"
-  transition:fade={{ duration: 120 }}
-  use:focusTrap
->
-  <button class="absolute inset-0 cursor-default" aria-label="Fermer" tabindex="-1" onclick={onClose}></button>
-  <div
-    class="relative w-[468px] max-w-full overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
-    transition:scale={{ duration: 150, start: 0.97, easing: cubicOut }}
-  >
-    <header class="flex items-center justify-between border-b border-edge px-6 py-4">
-      <h2 class="text-head font-semibold">Réglages</h2>
-      <button
-        class="-mr-1 rounded-md p-1 text-faint hover:bg-raised hover:text-text"
-        onclick={onClose}
-        aria-label="Fermer"
-      >
-        {@render closeIcon()}
-      </button>
-    </header>
-
-    <div class="px-6">
-      {@render row(
-        "Point de restauration par défaut",
-        "Coche d'avance la création d'un point de restauration dans la confirmation de retrait. Windows le refuse ou le throttle souvent — mieux vaut un choix conscient.",
-        settings.restorePointDefault,
-        () => toggle({ restorePointDefault: !settings.restorePointDefault }),
-      )}
-      <div class="border-t border-edge/60"></div>
-      {@render row(
-        "Analyser les traces d'exécution",
-        "MuiCache, UserAssist, compatibilité — cosmétique, jamais présélectionné au retrait. Décoche pour les tenir hors des analyses.",
-        settings.scanTraces,
-        () => toggle({ scanTraces: !settings.scanTraces }),
-      )}
+<div class="flex h-full flex-col">
+  <div class="flex items-end justify-between gap-6 px-[26px] pb-4 pt-[22px]">
+    <div>
+      <h1 class="font-display text-title font-semibold tracking-[-0.02em]">Réglages</h1>
+      <p class="mt-1.5 text-dim">Deux préférences, pas une de plus. La sûreté reste régie par le moteur.</p>
     </div>
+  </div>
 
-    <div class="border-t border-edge bg-bg/40 px-6 py-4">
-      <div class="flex items-center justify-between gap-4">
+  <div class="min-h-0 flex-1 overflow-y-auto border-t border-edge-soft px-[26px] pb-8 pt-1">
+    <div class="max-w-xl">
+      <div class="flex items-start justify-between gap-6 border-b border-edge-soft py-[18px]">
         <div class="min-w-0">
-          <p class="font-medium">Journaux de diagnostic</p>
-          <p class="mt-0.5 leading-snug text-faint">
-            exérèse consigne ses retraits et annulations, un fichier par jour, pour le dépannage.
+          <p class="text-text">Point de restauration par défaut</p>
+          <p class="mt-1 max-w-md leading-snug text-faint">
+            Coche d'avance la création d'un point de restauration dans la confirmation de retrait.
+            Windows le refuse ou le throttle souvent — mieux vaut un choix conscient.
           </p>
         </div>
-        <button
-          class="shrink-0 rounded-md border border-edge px-3 py-1.5 text-dim hover:bg-raised hover:text-text"
-          onclick={openLogs}
-        >
-          Ouvrir le dossier
-        </button>
+        {@render toggleSwitch(settings.restorePointDefault, () => persist({ restorePointDefault: !settings.restorePointDefault }), "Point de restauration par défaut")}
       </div>
+
+      <div class="flex items-start justify-between gap-6 border-b border-edge-soft py-[18px]">
+        <div class="min-w-0">
+          <p class="text-text">Analyser les traces d'exécution</p>
+          <p class="mt-1 max-w-md leading-snug text-faint">
+            MuiCache, UserAssist, compatibilité — cosmétique, jamais présélectionné au retrait. Décoche
+            pour les tenir hors des analyses.
+          </p>
+        </div>
+        {@render toggleSwitch(settings.scanTraces, () => persist({ scanTraces: !settings.scanTraces }), "Analyser les traces d'exécution")}
+      </div>
+
+      <div class="flex items-start justify-between gap-6 border-b border-edge-soft py-[18px]">
+        <div class="min-w-0">
+          <p class="text-text">Journaux de diagnostic</p>
+          <p class="mt-1 max-w-md leading-snug text-faint">
+            Un fichier par jour, en local. Distinct des journaux d'opération qui pilotent l'annulation.
+          </p>
+        </div>
+        <button class="btn btn-ghost shrink-0 px-3 py-1.5" onclick={openLogs}>Ouvrir le dossier</button>
+      </div>
+
       {#if notice !== ""}
-        <p class="mt-3 text-faint">{notice}</p>
+        <p class="mt-4 text-faint">{notice}</p>
       {/if}
     </div>
   </div>
 </div>
 
-{#snippet row(title: string, desc: string, on: boolean, onToggle: () => void)}
-  <div class="flex items-start justify-between gap-5 py-4">
-    <div class="min-w-0">
-      <p class="font-medium">{title}</p>
-      <p class="mt-0.5 leading-snug text-faint">{desc}</p>
-    </div>
-    <button
-      role="switch"
-      aria-checked={on}
-      aria-label={title}
-      onclick={onToggle}
-      class="mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors
-             {on ? 'border-accent bg-accent/90' : 'border-edge bg-raised'}"
-    >
-      <span
-        class="h-3.5 w-3.5 rounded-full transition-transform
-               {on ? 'translate-x-[18px] bg-accent-ink' : 'translate-x-[2px] bg-faint'}"
-      ></span>
-    </button>
-  </div>
-{/snippet}
-
-{#snippet closeIcon()}
-  <svg viewBox="0 0 16 16" class="h-[15px] w-[15px]" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-    <path d="M4 4l8 8M12 4l-8 8" />
-  </svg>
+{#snippet toggleSwitch(on: boolean, onToggle: () => void, label: string)}
+  <button
+    role="switch"
+    aria-checked={on}
+    aria-label={label}
+    onclick={onToggle}
+    class="relative mt-0.5 h-[23px] w-10 shrink-0 rounded-xl border transition-colors
+           {on ? 'border-accent-line bg-accent/20' : 'border-edge bg-raised'}"
+  >
+    <span
+      class="absolute left-0.5 top-0.5 h-[17px] w-[17px] rounded-full transition-transform
+             {on ? 'translate-x-[17px] bg-accent shadow-[0_0_10px_var(--color-glow)]' : 'bg-faint'}"
+    ></span>
+  </button>
 {/snippet}
