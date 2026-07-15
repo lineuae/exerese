@@ -185,6 +185,8 @@ pub fn perform(req: RemovalRequest) -> Result<OperationRecord, String> {
     }
     let empties = sweep_empty_parents_collect(&items, &guard, &recycler);
     items.extend(empties);
+    let reg_empties = sweep_empty_registry_parents(&items, &guard, &op_dir, items.len());
+    items.extend(reg_empties);
 
     if let RestorePoint::Created(sequence) = rp {
         restore_point::end(sequence);
@@ -383,6 +385,78 @@ fn sweep_empty_parents_collect(
 
 fn is_empty_dir(path: &str) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
+}
+
+/// La passe registre, sœur de celle des dossiers : une clé d'éditeur
+/// (`SOFTWARE\Bytedance`) vidée de tous ses enfants par le retrait part à son
+/// tour, en **remontant** tant que le parent se vide. Retenue seulement si elle
+/// est réellement vide (aucune sous-clé, aucune valeur) et jamais une clé
+/// interdite — la garde (`forbidden_registry`) refuse la ruche, `SOFTWARE` nu et
+/// les conteneurs partagés (Classes, Uninstall, Run…), donc le balayage s'arrête
+/// de lui-même sous la clé de l'éditeur. Chaque clé emportée est exportée en .reg
+/// d'abord, comme toute suppression registre, pour que l'annulation la recrée.
+fn sweep_empty_registry_parents(
+    items: &[ItemOutcome],
+    guard: &Guard,
+    op_dir: &Path,
+    mut next_index: usize,
+) -> Vec<ItemOutcome> {
+    let mut frontier: BTreeSet<String> = items
+        .iter()
+        .filter(|oc| oc.status == ItemStatus::Removed && oc.kind == ResidueKind::RegistryKey)
+        .filter_map(|oc| registry_parent(&oc.path))
+        .collect();
+    let mut extra = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    while let Some(key) = frontier.pop_first() {
+        if !seen.insert(key.to_lowercase()) {
+            continue;
+        }
+        if guard.forbidden(ResidueKind::RegistryKey, &key) || !is_empty_key(&key) {
+            continue;
+        }
+        let filename = format!("{next_index:02}-{}.reg", crate::appdata::slug(&registry_leaf(&key)));
+        if registry::export_key(&key, &op_dir.join(&filename)).is_err() {
+            continue;
+        }
+        if registry::delete_key(&key).is_err() {
+            continue;
+        }
+        next_index += 1;
+        if let Some(parent) = registry_parent(&key) {
+            frontier.insert(parent);
+        }
+        extra.push(ItemOutcome {
+            kind: ResidueKind::RegistryKey,
+            category: Category::Registry,
+            path: key,
+            label: "Clé d'éditeur devenue vide après le retrait".into(),
+            value_name: None,
+            status: ItemStatus::Removed,
+            backup: Some(filename),
+        });
+    }
+    extra
+}
+
+/// Le parent d'un chemin d'affichage `HKEY_…\a\b\c` → `HKEY_…\a\b`, ou None si le
+/// parent tomberait sur la ruche nue (`HKEY_LOCAL_MACHINE`) — jamais un candidat.
+fn registry_parent(display: &str) -> Option<String> {
+    let (head, _) = display.rsplit_once('\\')?;
+    head.contains('\\').then(|| head.to_string())
+}
+
+fn registry_leaf(display: &str) -> String {
+    display.rsplit_once('\\').map_or(display, |(_, leaf)| leaf).to_string()
+}
+
+/// La clé n'a plus ni sous-clé ni valeur — une coquille sûre à retirer.
+fn is_empty_key(display: &str) -> bool {
+    let Some((root, sub)) = crate::registry::split_display(display) else {
+        return false;
+    };
+    crate::registry::Key::open(root, sub, crate::registry::View::Force64)
+        .is_some_and(|k| k.subkey_names().is_empty() && k.value_names().is_empty())
 }
 
 fn outcome(item: &RemovalItem, status: ItemStatus, backup: Option<String>) -> ItemOutcome {
@@ -755,5 +829,87 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&op_dir).ok();
+    }
+
+    /// Gap 3 : la clé d'éditeur vidée de son seul enfant par le retrait est
+    /// balayée à son tour, sauvegardée en .reg. On retire la clé de l'app sous une
+    /// clé éditeur jetable (HKCU, sans admin) ; l'éditeur devenu vide part avec.
+    #[test]
+    fn balaye_la_cle_editeur_devenue_vide() {
+        let _serial = crate::testlock::serial();
+        let pid = std::process::id();
+        let pub_sub = format!(r"SOFTWARE\Exerese-Pub-{pid}");
+        let app_sub = format!(r"{pub_sub}\App");
+        reg_add(&format!(r"HKCU\{app_sub}"), &["/v", "Marker", "/t", "REG_SZ", "/d", "x"]);
+        let app_display = format!(r"HKEY_CURRENT_USER\{app_sub}");
+        let pub_display = format!(r"HKEY_CURRENT_USER\{pub_sub}");
+
+        let request = RemovalRequest {
+            target: RemovalTarget {
+                name: format!("App {pid}"),
+                publisher: Some(format!("Exerese-Pub-{pid}")),
+                install_dir: None,
+                registry_key: None,
+            },
+            items: vec![RemovalItem {
+                kind: ResidueKind::RegistryKey,
+                category: Category::Registry,
+                path: app_display.clone(),
+                label: "App".into(),
+                value_name: None,
+            }],
+            restore_point: false,
+        };
+        let record = perform(request).expect("perform");
+
+        assert!(!hkcu_key_exists(&app_sub), "la clé App doit être retirée");
+        assert!(!hkcu_key_exists(&pub_sub), "la clé éditeur vidée doit être balayée");
+        let swept = record
+            .items
+            .iter()
+            .find(|i| i.path.eq_ignore_ascii_case(&pub_display))
+            .expect("la clé éditeur balayée doit figurer au journal");
+        assert_eq!(swept.status, ItemStatus::Removed);
+        assert!(swept.backup.is_some(), "la clé balayée garde sa sauvegarde .reg");
+
+        let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{pub_sub}"), "/f"]).output();
+    }
+
+    /// Gap 3, l'autre versant : une clé éditeur qui abrite encore une autre
+    /// sous-clé n'est jamais balayée — l'emptiness est le seul garde-fou.
+    #[test]
+    fn ne_balaye_pas_une_cle_editeur_encore_peuplee() {
+        let _serial = crate::testlock::serial();
+        let pid = std::process::id();
+        let pub_sub = format!(r"SOFTWARE\Exerese-PubPlein-{pid}");
+        let app_sub = format!(r"{pub_sub}\App");
+        let sibling_sub = format!(r"{pub_sub}\Autre");
+        reg_add(&format!(r"HKCU\{app_sub}"), &["/v", "M", "/t", "REG_SZ", "/d", "x"]);
+        reg_add(&format!(r"HKCU\{sibling_sub}"), &["/v", "M", "/t", "REG_SZ", "/d", "x"]);
+        let app_display = format!(r"HKEY_CURRENT_USER\{app_sub}");
+
+        let request = RemovalRequest {
+            target: RemovalTarget {
+                name: format!("App {pid}"),
+                publisher: Some(format!("Exerese-PubPlein-{pid}")),
+                install_dir: None,
+                registry_key: None,
+            },
+            items: vec![RemovalItem {
+                kind: ResidueKind::RegistryKey,
+                category: Category::Registry,
+                path: app_display.clone(),
+                label: "App".into(),
+                value_name: None,
+            }],
+            restore_point: false,
+        };
+        perform(request).expect("perform");
+
+        assert!(!hkcu_key_exists(&app_sub), "la clé App doit être retirée");
+        assert!(hkcu_key_exists(&pub_sub), "l'éditeur garde son autre sous-clé — jamais balayé");
+        assert!(hkcu_key_exists(&sibling_sub), "la sous-clé sœur reste intacte");
+
+        let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{pub_sub}"), "/f"]).output();
     }
 }

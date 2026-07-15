@@ -179,7 +179,10 @@ pub(super) fn is_empty_dir(path: &Path) -> bool {
 }
 
 /// Dossiers-point à la racine du profil (`.vscode`, `.gradle`…) : données de
-/// configuration, toujours Douteux.
+/// configuration ou d'état, toujours Douteux. Le nom dérive du programme
+/// (`.windsurf`) ou, à défaut, de l'éditeur (`.codeium`, où Windsurf — publié par
+/// Codeium — range ses données IA) : même famille de résidu, la preuve crédite
+/// alors l'éditeur.
 fn dotfolders(profile: &Path, ctx: &Context, out: &mut Vec<Candidate>) {
     let Ok(entries) = std::fs::read_dir(profile) else {
         return;
@@ -192,20 +195,21 @@ fn dotfolders(profile: &Path, ctx: &Context, out: &mut Vec<Candidate>) {
         let Some(stem) = name.strip_prefix('.').filter(|s| !s.is_empty()) else {
             continue;
         };
-        if let Some(m) = name::match_name(&ctx.app, stem) {
-            let compared = stem.to_string();
-            out.push(
-                Candidate::new(
-                    ResidueKind::Folder,
-                    Category::Files,
-                    entry.path().to_string_lossy().to_string(),
-                    name,
-                )
-                .signal(Signal::Name(m))
-                .compared(compared)
-                .at_most_doubtful(),
-            );
-        }
+        let Some(signal) = root_name_signal(stem, ctx) else {
+            continue;
+        };
+        let compared = stem.to_string();
+        out.push(
+            Candidate::new(
+                ResidueKind::Folder,
+                Category::Files,
+                entry.path().to_string_lossy().to_string(),
+                name,
+            )
+            .signal(signal)
+            .compared(compared)
+            .at_most_doubtful(),
+        );
     }
 }
 
@@ -313,5 +317,40 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
 
         assert!(!proposed, "un dossier qui abrite encore autre chose ne doit jamais être proposé entier");
+    }
+
+    /// Gap 2 : un dossier-point nommé d'après l'éditeur (`.codeium` pour Windsurf,
+    /// publié par Codeium) est proposé — Douteux, jamais présélectionné —, la
+    /// preuve créditant l'éditeur. Le nom du programme, lui, ne matche pas.
+    #[test]
+    fn dotfolder_au_nom_de_l_editeur_est_propose() {
+        let _serial = crate::testlock::serial();
+        let profile = env_dir("USERPROFILE").expect("USERPROFILE");
+        let publisher = format!("Exeresepub{}", std::process::id());
+        let dot = profile.join(format!(".{}", publisher.to_lowercase()));
+        std::fs::create_dir_all(&dot).unwrap();
+
+        let seed = ScanSeed {
+            name: "Programme Sans Rapport".into(),
+            publisher: Some(publisher.clone()),
+            install_dir: None,
+            registry_key: None,
+            executables: Vec::new(),
+            captured_shortcuts: Vec::new(),
+        };
+        let inventory = crate::inventory::collect().expect("inventaire");
+        let report = crate::scan::run(&seed, &inventory);
+        let dot_s = dot.to_string_lossy().to_string();
+        let found = report
+            .residues
+            .iter()
+            .find(|r| r.path.eq_ignore_ascii_case(&dot_s))
+            .map(|r| (r.confidence, r.evidence.clone()));
+
+        std::fs::remove_dir_all(&dot).ok();
+
+        let (confidence, evidence) = found.expect("le dossier-point au nom de l'éditeur doit être proposé");
+        assert_eq!(confidence, Confidence::Douteux, "config/état — jamais présélectionné");
+        assert!(evidence.iter().any(|e| e.contains("éditeur")), "la preuve crédite l'éditeur : {evidence:?}");
     }
 }

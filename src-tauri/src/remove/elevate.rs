@@ -121,10 +121,13 @@ pub fn replay(op_dir: &Path) -> Result<OperationRecord, String> {
         };
     }
 
-    // Certains dossiers d'éditeur en zone machine ne se vident qu'après ce rejeu :
-    // une seconde passe des parents devenus vides les emporte à leur tour.
+    // Certains dossiers (et clés d'éditeur) en zone machine ne se vident qu'après
+    // ce rejeu : une seconde passe des parents devenus vides les emporte à leur tour.
     let empties = super::sweep_empty_parents_collect(&record.items, &guard, &recycler);
     record.items.extend(empties);
+    let reg_empties =
+        super::sweep_empty_registry_parents(&record.items, &guard, op_dir, record.items.len());
+    record.items.extend(reg_empties);
 
     record.restore_point = match rp {
         RestorePoint::Created(sequence) => {
