@@ -144,12 +144,14 @@ pub fn run(seed: &ScanSeed, inventory: &Inventory) -> ScanReport {
     let guard = veto::Guard::new(seed, inventory);
 
     let reg = env::LiveRegistry;
+    let fs = env::LiveFileSystem;
+    let sys = system::LiveSystemObjects;
     let mut candidates = Vec::new();
-    files::find(seed, &ctx, &mut candidates);
+    files::find(&fs, seed, &ctx, &mut candidates);
     links::find(seed, &ctx, &mut candidates);
     registry::find(&reg, &ctx, &mut candidates);
     registry::find_traces(&reg, &ctx, &mut candidates);
-    system::find(&ctx, &mut candidates);
+    system::find(&sys, &ctx, &mut candidates);
 
     let mut residues: Vec<Residue> =
         candidates.into_iter().filter_map(|c| score::finalize(c, &ctx, &guard)).collect();

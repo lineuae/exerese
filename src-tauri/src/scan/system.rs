@@ -4,8 +4,10 @@
 //! l'app casserait la machine. Sans dossier d'installation résolu, on ne cherche
 //! pas (rien de sûr où rattacher).
 //!
-//! Lecture seule et via l'API officielle uniquement (jamais le registre brut).
-//! L'énumération des tâches (COM) initialise COM le temps du scan.
+//! Le finder est pur : il lit les objets à travers `super::env::SystemObjects`.
+//! L'énumération réelle (Win32 pour le SCM, COM pour le planificateur — lecture
+//! seule, jamais le registre brut) vit dans `LiveSystemObjects`, ici même car
+//! trop lourde pour le joint générique. Un `SystemFixture` la rejoue en test.
 //!
 //! Les règles de pare-feu (INetFwPolicy2) sont la troisième famille prévue : leur
 //! énumération passe par IEnumVARIANT, que `windows` 0.61 n'expose pas sous nos
@@ -25,18 +27,41 @@ use windows::Win32::System::TaskScheduler::{
 };
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 
+use super::env::{ServiceInfo, SystemObjects, TaskInfo};
 use super::score::{canon, Candidate, Context, Signal};
 use super::{Category, ResidueKind};
 use crate::inventory::parse_command_exe;
 
-pub fn find(ctx: &Context, out: &mut Vec<Candidate>) {
+/// Le finder pur : un objet n'est retenu que si son exécutable tombe dans le
+/// dossier d'installation. Aucun accès machine ici — tout vient du provider.
+pub fn find(sys: &dyn SystemObjects, ctx: &Context, out: &mut Vec<Candidate>) {
     if ctx.install_dir.is_none() {
         return;
     }
-    find_services(ctx, out);
-
-    let _com = Com::init();
-    find_tasks(ctx, out);
+    for svc in sys.services() {
+        if let Some(exe) = binary_inside(ctx, &svc.binary) {
+            let label = if svc.display.is_empty() { svc.name.clone() } else { svc.display };
+            add(
+                out,
+                ResidueKind::Service,
+                svc.name,
+                label,
+                format!("Service Windows dont l'exécutable est dans le dossier d'installation : {exe}."),
+            );
+        }
+    }
+    for task in sys.tasks() {
+        if let Some(exe) = task.actions.iter().find_map(|a| binary_inside(ctx, a)) {
+            let name = if task.name.is_empty() { task.path.clone() } else { task.name };
+            add(
+                out,
+                ResidueKind::ScheduledTask,
+                task.path,
+                name,
+                format!("Tâche planifiée dont l'action exécute un fichier du dossier d'installation : {exe}."),
+            );
+        }
+    }
 }
 
 fn add(out: &mut Vec<Candidate>, kind: ResidueKind, id: String, label: String, evidence: String) {
@@ -50,31 +75,35 @@ fn binary_inside(ctx: &Context, raw_path: &str) -> Option<String> {
     ctx.inside_install_dir(&canon(&exe)).then_some(exe)
 }
 
+// --- Le provider réel : SCM + planificateur ---------------------------------
+
+pub struct LiveSystemObjects;
+
+impl SystemObjects for LiveSystemObjects {
+    fn services(&self) -> Vec<ServiceInfo> {
+        unsafe { live_services() }
+    }
+    fn tasks(&self) -> Vec<TaskInfo> {
+        // L'énumération COM du planificateur initialise COM le temps du scan.
+        let _com = Com::init();
+        unsafe { live_tasks() }
+    }
+}
+
 // --- Services (SCM) ---------------------------------------------------------
 
-fn find_services(ctx: &Context, out: &mut Vec<Candidate>) {
-    unsafe {
-        let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE)
-        else {
-            return;
-        };
-        for svc in enumerate_services(scm) {
-            let Some(bin) = service_binary(scm, &svc.name) else {
-                continue;
-            };
-            if let Some(exe) = binary_inside(ctx, &bin) {
-                let label = if svc.display.is_empty() { svc.name.clone() } else { svc.display.clone() };
-                add(
-                    out,
-                    ResidueKind::Service,
-                    svc.name,
-                    label,
-                    format!("Service Windows dont l'exécutable est dans le dossier d'installation : {exe}."),
-                );
-            }
+unsafe fn live_services() -> Vec<ServiceInfo> {
+    let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for svc in enumerate_services(scm) {
+        if let Some(binary) = service_binary(scm, &svc.name) {
+            out.push(ServiceInfo { name: svc.name, display: svc.display, binary });
         }
-        let _ = CloseServiceHandle(scm);
     }
+    let _ = CloseServiceHandle(scm);
+    out
 }
 
 struct ServiceEntry {
@@ -147,24 +176,23 @@ unsafe fn service_binary(scm: SC_HANDLE, name: &str) -> Option<String> {
 
 // --- Tâches planifiées (ITaskService) ---------------------------------------
 
-fn find_tasks(ctx: &Context, out: &mut Vec<Candidate>) {
-    unsafe {
-        let Ok(service) = CoCreateInstance::<_, ITaskService>(&TaskScheduler, None, CLSCTX_ALL)
-        else {
-            return;
-        };
-        let empty = VARIANT::default();
-        if service.Connect(&empty, &empty, &empty, &empty).is_err() {
-            return;
-        }
-        let Ok(root) = service.GetFolder(&BSTR::from("\\")) else {
-            return;
-        };
-        walk_folder(&root, ctx, out);
+unsafe fn live_tasks() -> Vec<TaskInfo> {
+    let Ok(service) = CoCreateInstance::<_, ITaskService>(&TaskScheduler, None, CLSCTX_ALL) else {
+        return Vec::new();
+    };
+    let empty = VARIANT::default();
+    if service.Connect(&empty, &empty, &empty, &empty).is_err() {
+        return Vec::new();
     }
+    let Ok(root) = service.GetFolder(&BSTR::from("\\")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_folder(&root, &mut out);
+    out
 }
 
-unsafe fn walk_folder(folder: &ITaskFolder, ctx: &Context, out: &mut Vec<Candidate>) {
+unsafe fn walk_folder(folder: &ITaskFolder, out: &mut Vec<TaskInfo>) {
     // \Microsoft est le dossier de tâches de Windows : jamais parcouru.
     if let Ok(path) = folder.Path() {
         if path.to_string().to_lowercase().starts_with(r"\microsoft") {
@@ -175,7 +203,9 @@ unsafe fn walk_folder(folder: &ITaskFolder, ctx: &Context, out: &mut Vec<Candida
         if let Ok(count) = tasks.Count() {
             for i in 1..=count {
                 if let Ok(task) = tasks.get_Item(&variant_index(i)) {
-                    inspect_task(&task, ctx, out);
+                    if let Some(info) = task_info(&task) {
+                        out.push(info);
+                    }
                 }
             }
         }
@@ -184,24 +214,21 @@ unsafe fn walk_folder(folder: &ITaskFolder, ctx: &Context, out: &mut Vec<Candida
         if let Ok(count) = subs.Count() {
             for i in 1..=count {
                 if let Ok(sub) = subs.get_Item(&variant_index(i)) {
-                    walk_folder(&sub, ctx, out);
+                    walk_folder(&sub, out);
                 }
             }
         }
     }
 }
 
-unsafe fn inspect_task(task: &IRegisteredTask, ctx: &Context, out: &mut Vec<Candidate>) {
-    let Ok(def) = task.Definition() else {
-        return;
-    };
-    let Ok(actions) = def.Actions() else {
-        return;
-    };
+/// Les chemins d'exécutable des actions d'une tâche — vide si elle n'en a aucune
+/// (le finder l'écartera de lui-même). Le provider ne décide pas ; il rapporte.
+unsafe fn task_info(task: &IRegisteredTask) -> Option<TaskInfo> {
+    let def = task.Definition().ok()?;
+    let actions = def.Actions().ok()?;
     let mut count = 0i32;
-    if actions.Count(&mut count).is_err() {
-        return;
-    }
+    actions.Count(&mut count).ok()?;
+    let mut exes = Vec::new();
     for i in 1..=count {
         let Ok(action) = actions.get_Item(i) else {
             continue;
@@ -213,19 +240,17 @@ unsafe fn inspect_task(task: &IRegisteredTask, ctx: &Context, out: &mut Vec<Cand
         if exec.Path(&mut path).is_err() {
             continue;
         }
-        if let Some(exe) = binary_inside(ctx, &path.to_string()) {
-            let full = task.Path().map(|b| b.to_string()).unwrap_or_default();
-            let name = task.Name().map(|b| b.to_string()).unwrap_or_else(|_| full.clone());
-            add(
-                out,
-                ResidueKind::ScheduledTask,
-                full,
-                name,
-                format!("Tâche planifiée dont l'action exécute un fichier du dossier d'installation : {exe}."),
-            );
-            return;
+        let exe = path.to_string();
+        if !exe.is_empty() {
+            exes.push(exe);
         }
     }
+    if exes.is_empty() {
+        return None;
+    }
+    let full = task.Path().map(|b| b.to_string()).unwrap_or_default();
+    let name = task.Name().map(|b| b.to_string()).unwrap_or_else(|_| full.clone());
+    Some(TaskInfo { path: full, name, actions: exes })
 }
 
 /// Un VARIANT VT_I4 : l'index 1-based qu'attendent les collections COM du
@@ -273,4 +298,84 @@ unsafe fn pwstr(p: PWSTR) -> String {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::env::SystemFixture;
+    use crate::scan::score::finalize;
+    use crate::scan::{Confidence, Guard, Residue, ScanSeed};
+
+    fn residues(seed: &ScanSeed, sys: &dyn SystemObjects) -> Vec<Residue> {
+        let ctx = Context::new(seed);
+        let inventory = crate::inventory::Inventory { programs: Vec::new(), warnings: Vec::new() };
+        let guard = Guard::new(seed, &inventory);
+        let mut candidates = Vec::new();
+        find(sys, &ctx, &mut candidates);
+        candidates.into_iter().filter_map(|c| finalize(c, &ctx, &guard)).collect()
+    }
+
+    fn seed() -> ScanSeed {
+        ScanSeed {
+            name: "ExereseSys".into(),
+            publisher: None,
+            // Dossier sans espace : les chemins d'action de tâche du fixture, non
+            // cités et inexistants, se parsent alors sans dépendre du disque.
+            install_dir: Some(r"C:\ExereseSys".into()),
+            registry_key: None,
+            executables: Vec::new(),
+            captured_shortcuts: Vec::new(),
+        }
+    }
+
+    /// Un service et une tâche dont l'exécutable tombe dans le dossier
+    /// d'installation sortent (Très sûr, catégorie Système) ; ceux qui pointent
+    /// ailleurs — un service Windows, une tâche système — ne sont jamais proposés.
+    /// Le lien est l'exécutable, jamais la ressemblance de nom.
+    #[test]
+    fn seuls_les_objets_dont_l_exe_est_dans_le_dossier_sortent() {
+        let sys = SystemFixture::new()
+            .service("ExSvc", "Service Exerese", r#""C:\ExereseSys\daemon.exe" -run"#)
+            .service("Dhcp", "Client DHCP", r"C:\Ailleurs\svc.exe -k netsvcs")
+            .task(r"\ExereseSys\Updater", "Updater", &[r"C:\ExereseSys\update.exe"])
+            .task(r"\Microsoft\Windows\Defrag", "Defrag", &[r"C:\Windows\System32\defrag.exe"]);
+
+        let r = residues(&seed(), &sys);
+
+        let service = r.iter().find(|r| r.kind == ResidueKind::Service).expect("le service du dossier");
+        assert_eq!(service.path, "ExSvc");
+        assert_eq!(service.category, Category::System);
+        assert_eq!(service.confidence, Confidence::TresSur);
+
+        let task = r.iter().find(|r| r.kind == ResidueKind::ScheduledTask).expect("la tâche du dossier");
+        assert_eq!(task.path, r"\ExereseSys\Updater");
+
+        assert_eq!(r.len(), 2, "ni le service Windows ni la tâche système ne doivent sortir");
+    }
+
+    /// Sans dossier d'installation résolu, le finder ne cherche aucun objet
+    /// système : il n'y a pas de point d'ancrage sûr.
+    #[test]
+    fn sans_dossier_aucun_objet_systeme() {
+        let mut seed = seed();
+        seed.install_dir = None;
+        let sys = SystemFixture::new().service("ExSvc", "Service", r"C:\Program Files\ExereseSys\daemon.exe");
+        assert!(residues(&seed, &sys).is_empty());
+    }
+
+    /// Le provider réel s'énumère sans paniquer et rend des données cohérentes :
+    /// Windows a toujours des services Win32 ; les tâches peuvent être vides selon
+    /// la machine. Exerce le marshalling SCM/COM en CI.
+    #[test]
+    fn live_provider_enumere_services_et_taches() {
+        let _serial = crate::testlock::serial();
+        let sys = LiveSystemObjects;
+        let services = sys.services();
+        assert!(!services.is_empty(), "Windows expose toujours des services Win32");
+        assert!(services.iter().all(|s| !s.name.is_empty() && !s.binary.is_empty()));
+        // On vérifie surtout que l'énumération COM ne panique pas ; task_info ne
+        // rend une tâche que si elle porte au moins une action.
+        assert!(sys.tasks().iter().all(|t| !t.actions.is_empty()));
+    }
 }

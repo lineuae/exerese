@@ -8,6 +8,9 @@
 //! Le finder de registre est le premier converti (le plus dense en règles) ; les
 //! finders fichiers et objets système suivront le même joint.
 
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
 use crate::registry::{Hive, Key, View};
 
 /// L'accès au registre vu par un finder : ouvrir une clé par (ruche, chemin, vue
@@ -60,8 +63,83 @@ impl RegKey for LiveKey {
     }
 }
 
+// --- Système de fichiers ----------------------------------------------------
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// L'accès disque vu par le finder de fichiers : les racines de zone (variables
+/// d'environnement) et l'énumération **superficielle** d'un dossier (un niveau).
+pub trait FileSystem {
+    fn var(&self, name: &str) -> Option<PathBuf>;
+    /// Les entrées directes d'un dossier, ou `None` s'il est illisible — la nuance
+    /// compte : un dossier illisible n'est jamais « vide » (donc jamais proposé).
+    fn read_dir(&self, path: &Path) -> Option<Vec<DirEntry>>;
+    fn is_dir(&self, path: &Path) -> bool;
+}
+
+/// Une entrée de dossier réduite à ce que le finder regarde : chemin, nom, et les
+/// deux booléens qui décident (dossier ? point de reparse, à ne jamais suivre ?).
+pub struct DirEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_reparse: bool,
+}
+
+pub struct LiveFileSystem;
+
+impl FileSystem for LiveFileSystem {
+    fn var(&self, name: &str) -> Option<PathBuf> {
+        std::env::var(name).ok().map(PathBuf::from)
+    }
+    fn read_dir(&self, path: &Path) -> Option<Vec<DirEntry>> {
+        let entries = std::fs::read_dir(path).ok()?;
+        Some(
+            entries
+                .flatten()
+                .map(|e| DirEntry {
+                    is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
+                    is_reparse: e
+                        .metadata()
+                        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0),
+                    name: e.file_name().to_string_lossy().into_owned(),
+                    path: e.path(),
+                })
+                .collect(),
+        )
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+}
+
+// --- Objets système ---------------------------------------------------------
+
+/// Les objets système lus par leur API officielle : services (SCM) et tâches
+/// planifiées (planificateur). Le finder ne garde qu'un objet dont l'exécutable
+/// tombe dans le dossier d'installation ; l'énumération elle-même (Win32/COM
+/// lourd) vit dans le provider `LiveSystemObjects`, avec le finder `system.rs`.
+pub trait SystemObjects {
+    fn services(&self) -> Vec<ServiceInfo>;
+    fn tasks(&self) -> Vec<TaskInfo>;
+}
+
+#[derive(Clone)]
+pub struct ServiceInfo {
+    pub name: String,
+    pub display: String,
+    pub binary: String,
+}
+
+#[derive(Clone)]
+pub struct TaskInfo {
+    pub path: String,
+    pub name: String,
+    pub actions: Vec<String>,
+}
+
 #[cfg(test)]
-pub use fixture::Fixture;
+pub use fixture::{Fixture, FsFixture, SystemFixture};
 
 #[cfg(test)]
 mod fixture {
@@ -71,9 +149,10 @@ mod fixture {
     //! conservée dans ce que renvoie l'énumération — le finder s'en sert pour
     //! reconstruire un chemin d'affichage fidèle.
 
-    use super::{RegKey, Registry};
+    use super::{DirEntry, FileSystem, RegKey, Registry, ServiceInfo, SystemObjects, TaskInfo};
     use crate::registry::{Hive, View};
     use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
 
     #[derive(Default)]
     pub struct Fixture {
@@ -174,6 +253,160 @@ mod fixture {
         match node.values.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
             Some(v) => v.1 = data.to_string(),
             None => node.values.push((name.to_string(), data.to_string())),
+        }
+    }
+
+    // --- Système de fichiers en mémoire -------------------------------------
+
+    /// Un disque en mémoire : des racines de zone (variables) et un arbre de
+    /// dossiers/fichiers posés par chemin absolu. Le finder l'énumère comme le
+    /// vrai. Chemins insensibles à la casse, casse et ordre d'origine conservés.
+    #[derive(Default)]
+    pub struct FsFixture {
+        vars: HashMap<String, PathBuf>,
+        nodes: HashMap<String, FsNode>,
+    }
+
+    struct FsNode {
+        path: PathBuf,
+        name: String,
+        is_dir: bool,
+        is_reparse: bool,
+        children: Vec<String>,
+    }
+
+    impl FsFixture {
+        pub fn new() -> FsFixture {
+            FsFixture::default()
+        }
+
+        pub fn var(mut self, name: &str, path: &str) -> FsFixture {
+            self.vars.insert(name.to_string(), PathBuf::from(path));
+            self
+        }
+
+        pub fn dir(self, path: &str) -> FsFixture {
+            self.add(path, true, false)
+        }
+
+        pub fn file(self, path: &str) -> FsFixture {
+            self.add(path, false, false)
+        }
+
+        /// Un point de reparse (jonction) — le finder ne doit jamais le suivre.
+        pub fn junction(self, path: &str) -> FsFixture {
+            self.add(path, true, true)
+        }
+
+        fn add(mut self, path: &str, is_dir: bool, is_reparse: bool) -> FsFixture {
+            let pb = PathBuf::from(path);
+            let name = leaf(&pb);
+            let node = self.nodes.entry(norm(path)).or_insert_with(|| FsNode::dir(pb.clone()));
+            node.name = name;
+            node.is_dir = is_dir;
+            node.is_reparse = is_reparse;
+
+            // Relie chaque maillon à son parent, en créant les ancêtres (dossiers)
+            // manquants : un chemin à plusieurs niveaux sous une racine de zone doit
+            // rester atteignable par énumérations successives (racine → … → cible).
+            let mut child = pb;
+            while let Some(parent) = child.parent().map(Path::to_path_buf).filter(|p| !p.as_os_str().is_empty()) {
+                let clow = norm(&child.to_string_lossy());
+                let entry = self
+                    .nodes
+                    .entry(norm(&parent.to_string_lossy()))
+                    .or_insert_with(|| FsNode::dir(parent.clone()));
+                if !entry.children.contains(&clow) {
+                    entry.children.push(clow);
+                }
+                child = parent;
+            }
+            self
+        }
+    }
+
+    impl FsNode {
+        fn dir(path: PathBuf) -> FsNode {
+            let name = leaf(&path);
+            FsNode { path, name, is_dir: true, is_reparse: false, children: Vec::new() }
+        }
+    }
+
+    impl FileSystem for FsFixture {
+        fn var(&self, name: &str) -> Option<PathBuf> {
+            self.vars.get(name).cloned()
+        }
+        fn read_dir(&self, path: &Path) -> Option<Vec<DirEntry>> {
+            let node = self.nodes.get(&norm(&path.to_string_lossy()))?;
+            if !node.is_dir {
+                return None;
+            }
+            Some(
+                node.children
+                    .iter()
+                    .filter_map(|c| self.nodes.get(c))
+                    .map(|n| DirEntry {
+                        path: n.path.clone(),
+                        name: n.name.clone(),
+                        is_dir: n.is_dir,
+                        is_reparse: n.is_reparse,
+                    })
+                    .collect(),
+            )
+        }
+        fn is_dir(&self, path: &Path) -> bool {
+            self.nodes.get(&norm(&path.to_string_lossy())).is_some_and(|n| n.is_dir)
+        }
+    }
+
+    fn norm(path: &str) -> String {
+        path.to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string()
+    }
+
+    fn leaf(path: &Path) -> String {
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    // --- Objets système en mémoire ------------------------------------------
+
+    /// Des services et tâches choisis, que le finder filtre par « exécutable dans
+    /// le dossier d'installation » sans toucher au SCM ni au planificateur.
+    #[derive(Default)]
+    pub struct SystemFixture {
+        services: Vec<ServiceInfo>,
+        tasks: Vec<TaskInfo>,
+    }
+
+    impl SystemFixture {
+        pub fn new() -> SystemFixture {
+            SystemFixture::default()
+        }
+
+        pub fn service(mut self, name: &str, display: &str, binary: &str) -> SystemFixture {
+            self.services.push(ServiceInfo {
+                name: name.to_string(),
+                display: display.to_string(),
+                binary: binary.to_string(),
+            });
+            self
+        }
+
+        pub fn task(mut self, path: &str, name: &str, actions: &[&str]) -> SystemFixture {
+            self.tasks.push(TaskInfo {
+                path: path.to_string(),
+                name: name.to_string(),
+                actions: actions.iter().map(|a| a.to_string()).collect(),
+            });
+            self
+        }
+    }
+
+    impl SystemObjects for SystemFixture {
+        fn services(&self) -> Vec<ServiceInfo> {
+            self.services.clone()
+        }
+        fn tasks(&self) -> Vec<TaskInfo> {
+            self.tasks.clone()
         }
     }
 }
