@@ -84,7 +84,7 @@ pub fn collect() -> Result<Inventory, String> {
         Err(e) => warnings.push(format!("Apps du Store non inventoriées : {e}")),
     }
 
-    programs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    programs.sort_by_key(|p| p.name.to_lowercase());
     Ok(Inventory { programs, warnings })
 }
 

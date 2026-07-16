@@ -119,7 +119,7 @@ impl Resolver {
         }
         let cleaned = long_path(&cleaned).unwrap_or(cleaned);
         let low = canon(&cleaned);
-        if self.zone_roots.iter().any(|root| *root == low) {
+        if self.zone_roots.contains(&low) {
             return None;
         }
         for forbidden in [&self.windir, &self.temp] {

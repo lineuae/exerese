@@ -120,8 +120,7 @@ unsafe fn read_bgra(info: &ICONINFO) -> Option<(i32, i32, Vec<u8>)> {
         }
 
         if bgra.chunks_exact(4).all(|px| px[3] == 0) {
-            let mut mask_bi = BITMAPINFO::default();
-            mask_bi.bmiHeader = bi.bmiHeader;
+            let mut mask_bi = BITMAPINFO { bmiHeader: bi.bmiHeader, ..Default::default() };
             let mut mask = vec![0u8; bgra.len()];
             let ok = GetDIBits(
                 hdc,
@@ -230,6 +229,24 @@ fn package_logo(manager: &mut Option<PackageManager>, full_name: &str) -> Option
     Some(format!("data:{mime};base64,{}", base64(&bytes)))
 }
 
+fn base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = u32::from_be_bytes([
+            0,
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ]);
+        out.push(TABLE[(n >> 18 & 63) as usize] as char);
+        out.push(TABLE[(n >> 12 & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6 & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,22 +295,4 @@ mod tests {
         }
         assert!(out.len() * 3 >= asked * 2, "plus d'un tiers des icônes échouent");
     }
-}
-
-fn base64(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let n = u32::from_be_bytes([
-            0,
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ]);
-        out.push(TABLE[(n >> 18 & 63) as usize] as char);
-        out.push(TABLE[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6 & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
-    }
-    out
 }
