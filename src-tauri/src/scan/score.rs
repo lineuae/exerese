@@ -324,3 +324,188 @@ fn rank(c: Confidence) -> u8 {
 pub fn canon(path: &str) -> String {
     path.trim().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    //! Calibration figée, sans machine : les poids, les seuils et le câblage de
+    //! `finalize` (plancher, plafond, pénalité rival, veto rendu visible). Le
+    //! corpus règle les valeurs ; ces tests interdisent qu'on les bouge par
+    //! inadvertance. Les finders eux-mêmes lisent le disque — hors de ce palier.
+    use super::*;
+    use crate::inventory::{Inventory, Origin, Program, Scope};
+
+    fn seed(name: &str, install_dir: Option<&str>) -> ScanSeed {
+        ScanSeed {
+            name: name.into(),
+            publisher: None,
+            install_dir: install_dir.map(str::to_string),
+            registry_key: None,
+            executables: Vec::new(),
+            captured_shortcuts: Vec::new(),
+        }
+    }
+
+    fn program(name: &str, install_dir: Option<&str>) -> Program {
+        Program {
+            id: format!("test::{name}"),
+            name: name.into(),
+            version: None,
+            publisher: None,
+            installed_on: None,
+            size_bytes: None,
+            origin: Origin::Exe,
+            scope: Scope::Machine,
+            install_dir: install_dir.map(str::to_string),
+            install_dir_source: None,
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            registry_key: Some(format!(r"HKEY_LOCAL_MACHINE\SOFTWARE\test-{name}")),
+            package_full_name: None,
+            orphan: false,
+            icon: None,
+        }
+    }
+
+    fn folder(path: &str, label: &str) -> Candidate {
+        Candidate::new(ResidueKind::Folder, Category::Files, path.into(), label.into())
+    }
+
+    /// Le corpus a calé chaque poids ; on les épingle un par un pour qu'un
+    /// glissement soit un test rouge, pas une régression silencieuse.
+    #[test]
+    fn chaque_signal_porte_son_poids() {
+        assert_eq!(Signal::IsInstallDir.weight(), 120);
+        assert_eq!(Signal::InsideInstallDir.weight(), 100);
+        assert_eq!(Signal::EmptyInstallRoot.weight(), 80);
+        assert_eq!(Signal::ValueIntoDir.weight(), 90);
+        assert_eq!(Signal::ShortcutIntoDir.weight(), 90);
+        assert_eq!(Signal::InSnapshot.weight(), 80);
+        assert_eq!(Signal::UninstallKey.weight(), 100);
+        assert_eq!(Signal::ExeName.weight(), 65);
+        assert_eq!(Signal::PublisherFolder.weight(), 35);
+        assert_eq!(Signal::SystemObject(String::new()).weight(), 110);
+        assert_eq!(Signal::OpenWithProgid(String::new()).weight(), 90);
+        assert_eq!(Signal::Rival(String::new()).weight(), -60);
+        // Une association n'a aucun poids propre : sa confiance vient du nom et du
+        // renvoi au dossier, jamais du seul fait d'exister sous Classes.
+        assert_eq!(Signal::Association(String::new()).weight(), 0);
+    }
+
+    #[test]
+    fn le_poids_du_nom_suit_le_type_de_correspondance() {
+        assert_eq!(name_weight(&NameMatch::Exact), 70);
+        assert_eq!(name_weight(&NameMatch::Contains), 30);
+        assert_eq!(name_weight(&NameMatch::Close(1.0)), 45);
+        assert_eq!(name_weight(&NameMatch::Close(0.82)), 36); // (0.82 × 45) tronqué
+        assert_eq!(Signal::Name(NameMatch::Exact).weight(), 70);
+        assert_eq!(Signal::PublisherName(NameMatch::Contains).weight(), 30);
+    }
+
+    /// Les frontières des paliers, aux valeurs exactes : 60 = Sûr, 100 = Très sûr.
+    #[test]
+    fn les_frontieres_de_palier_sont_exactes() {
+        assert_eq!(tier(29, None), Confidence::Douteux);
+        assert_eq!(tier(59, None), Confidence::Douteux);
+        assert_eq!(tier(60, None), Confidence::Sur);
+        assert_eq!(tier(99, None), Confidence::Sur);
+        assert_eq!(tier(100, None), Confidence::TresSur);
+        assert_eq!(tier(120, None), Confidence::TresSur);
+    }
+
+    /// Le plafond n'abaisse que : un plafond « Très sûr » ne remonte jamais un
+    /// score moyen, un plafond « Douteux » écrase un score fort.
+    #[test]
+    fn le_plafond_ne_fait_que_baisser() {
+        assert_eq!(tier(120, Some(Confidence::Douteux)), Confidence::Douteux);
+        assert_eq!(tier(120, Some(Confidence::Sur)), Confidence::Sur);
+        assert_eq!(tier(60, Some(Confidence::TresSur)), Confidence::Sur);
+    }
+
+    #[test]
+    fn finalize_pose_score_confiance_et_preuve() {
+        let seed = seed("ZzzCalib", Some(r"C:\Program Files\ZzzCalib"));
+        let ctx = Context::new(&seed);
+        let guard = Guard::new(&seed, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+
+        let cand = folder(r"C:\Program Files\ZzzCalib", "ZzzCalib").signal(Signal::IsInstallDir);
+        let r = finalize(cand, &ctx, &guard).expect("un dossier d'installation est retenu");
+        assert_eq!(r.score, 120);
+        assert_eq!(r.confidence, Confidence::TresSur);
+        assert!(r.protected.is_none());
+        assert_eq!(r.evidence.len(), 1);
+        assert!(r.evidence[0].contains("dossier d'installation"));
+    }
+
+    #[test]
+    fn finalize_rejette_sous_le_plancher() {
+        let seed = seed("ZzzCalib", None);
+        let ctx = Context::new(&seed);
+        let guard = Guard::new(&seed, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+        // 0.6 × 45 = 27, sous le plancher de 30 : rien ne sort.
+        let cand = folder(r"C:\Program Files\Zzz\bin", "bin").signal(Signal::Name(NameMatch::Close(0.6)));
+        assert!(finalize(cand, &ctx, &guard).is_none());
+    }
+
+    #[test]
+    fn finalize_respecte_le_plafond() {
+        let seed = seed("ZzzCalib", Some(r"C:\Users\x\Documents\ZzzCalib"));
+        let ctx = Context::new(&seed);
+        let guard = Guard::new(&seed, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+        let cand = folder(r"C:\Users\x\Documents\ZzzCalib", "ZzzCalib")
+            .signal(Signal::IsInstallDir)
+            .at_most_doubtful();
+        let r = finalize(cand, &ctx, &guard).expect("retenu");
+        assert_eq!(r.score, 120);
+        assert_eq!(r.confidence, Confidence::Douteux, "plafonné malgré un score maximal");
+    }
+
+    #[test]
+    fn finalize_ecarte_un_chemin_interdit_sans_le_montrer() {
+        let seed = seed("ZzzCalib", None);
+        let ctx = Context::new(&seed);
+        let guard = Guard::new(&seed, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+        // Une clé conteneur partagée n'est jamais un candidat, quel que soit le score.
+        let cand = Candidate::new(
+            ResidueKind::RegistryKey,
+            Category::Registry,
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes".into(),
+            "Classes".into(),
+        )
+        .signal(Signal::UninstallKey);
+        assert!(finalize(cand, &ctx, &guard).is_none());
+    }
+
+    #[test]
+    fn finalize_applique_la_penalite_rival() {
+        let seed = seed("Foobar", Some(r"C:\Program Files\Foobar"));
+        let ctx = Context::new(&seed);
+        let inv = Inventory {
+            programs: vec![program("Foobar Widget", Some(r"C:\Program Files\FoobarWidget"))],
+            warnings: Vec::new(),
+        };
+        let guard = Guard::new(&seed, &inv);
+        // Un dossier fort (120) mais dont le nom coïncide avec un autre programme :
+        // la pénalité (−60) le ramène à Sûr, et sa preuve porte l'avertissement.
+        let cand = folder(r"C:\Program Files\Foobar\shared", "Foobar Widget")
+            .signal(Signal::IsInstallDir)
+            .compared("Foobar Widget".into());
+        let r = finalize(cand, &ctx, &guard).expect("retenu, mais pénalisé");
+        assert_eq!(r.score, 60);
+        assert_eq!(r.confidence, Confidence::Sur);
+        assert!(r.evidence.iter().any(|e| e.contains("proche d'un autre programme installé")));
+    }
+
+    /// Un item vétôté n'est pas jeté : il ressort marqué « protégé » — le filet
+    /// de sécurité rendu visible, jamais compté comme retirable.
+    #[test]
+    fn finalize_garde_un_item_vetote_en_protege() {
+        let seed = seed("Foobar", Some(r"C:\Program Files\Foobar"));
+        let ctx = Context::new(&seed);
+        let guard = Guard::new(&seed, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+        let cand = folder(r"C:\Program Files\Foobar\vcredist", "Microsoft Visual C++ 2015 Redistributable")
+            .signal(Signal::InsideInstallDir);
+        let r = finalize(cand, &ctx, &guard).expect("retenu mais protégé");
+        assert_eq!(r.score, 100);
+        assert!(r.protected.as_deref().is_some_and(|p| p.contains("Runtime")));
+    }
+}

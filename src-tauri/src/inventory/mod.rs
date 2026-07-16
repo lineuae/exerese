@@ -95,6 +95,7 @@ mod tests {
     /// Inventaire réel de la machine : imprime le rapport pour croisement
     /// manuel avec Réglages > Applications (cargo test -- --nocapture).
     #[test]
+    #[ignore = "harnais d'inspection : inventaire réel de la machine — cargo test -- --ignored"]
     fn rapport_inventaire() {
         let _serial = crate::testlock::serial();
         let inventory = collect().expect("l'inventaire ne doit pas échouer");

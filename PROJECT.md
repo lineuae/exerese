@@ -75,8 +75,14 @@ exerese/
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
 ```
 
-Les tests backend s'exécutent sur la machine réelle et impriment leur
-rapport : `cargo test --lib -- --nocapture` depuis src-tauri.
+Les tests backend se lisent en deux paliers. Par défaut, `cargo test --lib`
+(depuis src-tauri) exécute le palier vérifiable : la logique pure (poids et
+seuils du scoring, vetos, sérialisation .reg) et l'intégration déterministe sur
+cibles jetables (clés HKCU, dossiers %TEMP%, tâches par-utilisateur) — c'est ce
+que la CI passera. Les harnais d'inspection et de mesure, eux, dépendent de la
+machine (inventaire réel, choix d'une app installée, perf) : marqués
+`#[ignore]`, ils se lancent à la main pour relire le rapport et calibrer,
+`cargo test --lib -- --ignored --nocapture`.
 
 ## Lancer le projet
 

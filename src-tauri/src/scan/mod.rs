@@ -249,6 +249,7 @@ mod tests {
     /// d'installation, et rien de vétôté ne doit être compté retirable. Imprime
     /// le rapport pour calibrer les signaux (cargo test -- --nocapture).
     #[test]
+    #[ignore = "harnais d'inspection : dépend des logiciels installés — cargo test -- --ignored"]
     fn harnais_scan_app_installee() {
         let _serial = crate::testlock::serial();
         let inventory = crate::inventory::collect().expect("inventaire");

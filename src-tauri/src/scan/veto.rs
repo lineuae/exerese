@@ -253,3 +253,104 @@ fn sid_string(sid: PSID) -> Option<String> {
     }
     value
 }
+
+#[cfg(test)]
+mod tests {
+    //! Le filet, figé sur des règles pures : `forbidden` (zones interdites),
+    //! `rival` (homonymes) et `veto` (cross-référence, runtime) décident sans
+    //! toucher la machine. Seule la propriété TrustedInstaller passe par Win32 —
+    //! sur un chemin inexistant elle rend `false`, ce qui n'ouvre aucun veto.
+    use super::*;
+    use crate::inventory::{Origin, Program, Scope};
+
+    fn seed(name: &str) -> ScanSeed {
+        ScanSeed {
+            name: name.into(),
+            publisher: None,
+            install_dir: None,
+            registry_key: None,
+            executables: Vec::new(),
+            captured_shortcuts: Vec::new(),
+        }
+    }
+
+    fn program(name: &str, install_dir: Option<&str>) -> Program {
+        Program {
+            id: format!("test::{name}"),
+            name: name.into(),
+            version: None,
+            publisher: None,
+            installed_on: None,
+            size_bytes: None,
+            origin: Origin::Exe,
+            scope: Scope::Machine,
+            install_dir: install_dir.map(str::to_string),
+            install_dir_source: None,
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            registry_key: Some(format!(r"HKEY_LOCAL_MACHINE\SOFTWARE\test-{name}")),
+            package_full_name: None,
+            orphan: false,
+            icon: None,
+        }
+    }
+
+    fn guard(seed_name: &str, programs: Vec<Program>) -> Guard {
+        Guard::new(&seed(seed_name), &Inventory { programs, warnings: Vec::new() })
+    }
+
+    #[test]
+    fn forbidden_registre_refuse_ruche_et_conteneurs() {
+        let g = guard("Target", Vec::new());
+        use ResidueKind::{RegistryKey, RegistryValue};
+        // Trop haut : une ruche, `SOFTWARE` nu, une racine inconnue.
+        assert!(g.forbidden(RegistryKey, r"HKEY_LOCAL_MACHINE\SOFTWARE"));
+        assert!(g.forbidden(RegistryKey, r"HKEY_CLASSES_ROOT\.mp4"));
+        // Conteneurs partagés — jamais retirés en tant que clé.
+        assert!(g.forbidden(RegistryKey, r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"));
+        assert!(g.forbidden(RegistryKey, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"));
+        // WOW6432Node n'est qu'une redirection : replié sur `software\classes`.
+        assert!(g.forbidden(RegistryKey, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes"));
+        // Une clé de programme ordinaire passe, y compris sous WOW6432Node.
+        assert!(!g.forbidden(RegistryKey, r"HKEY_CURRENT_USER\SOFTWARE\7-Zip"));
+        assert!(!g.forbidden(RegistryKey, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Foobar"));
+        // Une valeur vit légitimement dans un conteneur partagé.
+        assert!(!g.forbidden(RegistryValue, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"));
+    }
+
+    #[test]
+    fn forbidden_fichier_refuse_racine_et_windir() {
+        let g = guard("Target", Vec::new());
+        use ResidueKind::Folder;
+        assert!(g.forbidden(Folder, r"C:\")); // racine de lecteur nue
+        assert!(g.forbidden(Folder, "c:"));
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        assert!(g.forbidden(Folder, &format!(r"{windir}\System32")));
+        assert!(!g.forbidden(Folder, r"C:\Program Files\ZzzApp"));
+    }
+
+    #[test]
+    fn rival_exige_cinq_caracteres_et_un_nom_present() {
+        let g = guard("Target", vec![program("Foobar Suite", None), program("Ace", None)]);
+        assert_eq!(g.rival("Foobar Suite").as_deref(), Some("Foobar Suite"));
+        assert_eq!(g.rival("foobar   suite").as_deref(), Some("Foobar Suite")); // normalisé
+        assert!(g.rival("Ace").is_none()); // 3 caractères : sous le plancher
+        assert!(g.rival("Autre Chose").is_none());
+    }
+
+    #[test]
+    fn veto_cross_reference_et_runtime() {
+        let g = guard("Target App", vec![program("Other App", Some(r"C:\Program Files\OtherApp"))]);
+        use ResidueKind::{Folder, RegistryKey};
+        // Sous le dossier d'un AUTRE programme installé : intouchable.
+        let owned = g.veto(Folder, r"C:\Program Files\OtherApp\bin", "bin");
+        assert!(owned.as_deref().is_some_and(|m| m.contains("Other App")));
+        // Un runtime partagé, reconnu au libellé, est protégé.
+        let rt = g.veto(Folder, r"C:\Program Files\Shared\x", "Microsoft Visual C++ 2015 Redistributable");
+        assert!(rt.as_deref().is_some_and(|m| m.contains("Runtime")));
+        // Un objet non-fichier (clé) ne relève pas de ce veto.
+        assert!(g.veto(RegistryKey, r"HKEY_CURRENT_USER\SOFTWARE\OtherApp", "x").is_none());
+        // Un chemin d'app ordinaire, non runtime, hors des autres dossiers : rien.
+        assert!(g.veto(Folder, r"C:\Program Files\Target\bin", "bin").is_none());
+    }
+}
