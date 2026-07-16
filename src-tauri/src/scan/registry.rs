@@ -3,34 +3,37 @@
 //! une moitié du monde). Les traces d'exécution (MuiCache, UserAssist en ROT13,
 //! AppCompatFlags) sont réelles mais cosmétiques : catégorie à part, toujours
 //! Douteux.
+//!
+//! Toute lecture passe par le joint d'environnement (`super::env::Registry`) :
+//! `LiveRegistry` en production, un fixture en test. Le finder ne connaît plus
+//! Win32, seulement des ruches (`Hive`) et des clés ouvertes (`RegKey`).
 
-use windows::Win32::System::Registry::HKEY;
-
+use super::env::{RegKey, Registry};
 use super::name;
 use super::score::{canon, Candidate, Context, Signal};
 use super::{Category, ResidueKind};
 use crate::inventory::parse_command_exe;
-use crate::registry::{Key, View, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use crate::registry::{Hive, View};
 
 const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
 
-pub fn find(ctx: &Context, out: &mut Vec<Candidate>) {
-    orphan_uninstall_key(ctx, out);
-    software_keys(ctx, out);
-    app_paths(ctx, out);
-    let progids = associations(ctx, out);
-    open_with_progids(&progids, out);
-    startup(ctx, out);
+pub fn find(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
+    orphan_uninstall_key(reg, ctx, out);
+    software_keys(reg, ctx, out);
+    app_paths(reg, ctx, out);
+    let progids = associations(reg, ctx, out);
+    open_with_progids(reg, &progids, out);
+    startup(reg, ctx, out);
 }
 
 /// L'entrée Uninstall qui aurait dû mourir avec le désinstalleur et traîne
 /// encore : le point de départ du nettoyage.
-fn orphan_uninstall_key(ctx: &Context, out: &mut Vec<Candidate>) {
+fn orphan_uninstall_key(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
     let Some(display) = &ctx.registry_key else {
         return;
     };
-    if exists(display) {
+    if exists(reg, display) {
         let label = display.rsplit('\\').next().unwrap_or(display).to_string();
         out.push(
             Candidate::new(ResidueKind::RegistryKey, Category::Registry, display.clone(), label)
@@ -42,9 +45,9 @@ fn orphan_uninstall_key(ctx: &Context, out: &mut Vec<Candidate>) {
 /// `Software\<App>` et `Software\<Éditeur>\<App>` dans les deux vues de HKLM et
 /// sous HKCU. Le dossier d'éditeur n'est jamais proposé entier — seulement le
 /// sous-dossier au nom du programme.
-fn software_keys(ctx: &Context, out: &mut Vec<Candidate>) {
-    for (root, view, display) in software_hives() {
-        let Some(soft) = Key::open(root, "SOFTWARE", view) else {
+fn software_keys(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
+    for (hive, view, display) in software_hives() {
+        let Some(soft) = reg.open(hive, "SOFTWARE", view) else {
             continue;
         };
         for sub in soft.subkey_names() {
@@ -53,7 +56,7 @@ fn software_keys(ctx: &Context, out: &mut Vec<Candidate>) {
                 let mut c = Candidate::new(ResidueKind::RegistryKey, Category::Registry, path, sub.clone())
                     .signal(Signal::Name(m))
                     .compared(sub.clone());
-                if soft.open_sub(&sub).is_some_and(|k| points_into_dir(&k, ctx)) {
+                if soft.open_sub(&sub).is_some_and(|k| points_into_dir(&*k, ctx)) {
                     c = c.signal(Signal::ValueIntoDir);
                 }
                 out.push(c);
@@ -71,7 +74,7 @@ fn software_keys(ctx: &Context, out: &mut Vec<Candidate>) {
                             .signal(Signal::Name(m))
                             .signal(Signal::PublisherFolder)
                             .compared(app_sub.clone());
-                            if publisher.open_sub(&app_sub).is_some_and(|k| points_into_dir(&k, ctx)) {
+                            if publisher.open_sub(&app_sub).is_some_and(|k| points_into_dir(&*k, ctx)) {
                                 c = c.signal(Signal::ValueIntoDir);
                             }
                             out.push(c);
@@ -84,12 +87,12 @@ fn software_keys(ctx: &Context, out: &mut Vec<Candidate>) {
 }
 
 /// Une entrée App Paths nommée d'après un exécutable du programme.
-fn app_paths(ctx: &Context, out: &mut Vec<Candidate>) {
+fn app_paths(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
     if ctx.exe_names.is_empty() {
         return;
     }
-    for (root, view, display) in app_paths_hives() {
-        let Some(base) = Key::open(root, APP_PATHS, view) else {
+    for (hive, view, display) in app_paths_hives() {
+        let Some(base) = reg.open(hive, APP_PATHS, view) else {
             continue;
         };
         let present = base.subkey_names();
@@ -111,10 +114,10 @@ fn app_paths(ctx: &Context, out: &mut Vec<Candidate>) {
 
 /// Démarrage automatique : une valeur Run/RunOnce dont la commande renvoie au
 /// dossier, ou dont le nom est celui du programme.
-fn startup(ctx: &Context, out: &mut Vec<Candidate>) {
-    for (root, view, display) in run_hives() {
+fn startup(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
+    for (hive, view, display) in run_hives() {
         for leaf in ["Run", "RunOnce"] {
-            let Some(key) = Key::open(root, &format!(r"{CURRENT_VERSION}\{leaf}"), view) else {
+            let Some(key) = reg.open(hive, &format!(r"{CURRENT_VERSION}\{leaf}"), view) else {
                 continue;
             };
             for value in key.value_names() {
@@ -155,10 +158,10 @@ fn startup(ctx: &Context, out: &mut Vec<Candidate>) {
 /// sous-chaîne, jamais du flou ici), ou **dont la commande d'ouverture renvoie
 /// dans le dossier d'installation** — ce dernier lien étant le seul assez fort
 /// pour présélectionner (Très sûr) ; un simple nom reste à revoir.
-fn associations(ctx: &Context, out: &mut Vec<Candidate>) -> Vec<String> {
+fn associations(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) -> Vec<String> {
     let mut progids = Vec::new();
-    for (root, view, sub, display) in association_hives() {
-        let Some(classes) = Key::open(root, sub, view) else {
+    for (hive, view, sub, display) in association_hives() {
+        let Some(classes) = reg.open(hive, sub, view) else {
             continue;
         };
         for entry in classes.subkey_names() {
@@ -168,12 +171,12 @@ fn associations(ctx: &Context, out: &mut Vec<Candidate>) -> Vec<String> {
             let Some(key) = classes.open_sub(&entry) else {
                 continue;
             };
-            if let Some(c) = class_candidate(ctx, &key, &entry, &format!(r"{display}\{entry}")) {
+            if let Some(c) = class_candidate(ctx, &*key, &entry, &format!(r"{display}\{entry}")) {
                 out.push(c);
                 progids.push(entry);
             }
         }
-        registered_applications(ctx, &classes, display, out);
+        registered_applications(ctx, &*classes, display, out);
     }
     progids
 }
@@ -184,12 +187,12 @@ fn associations(ctx: &Context, out: &mut Vec<Candidate>) -> Vec<String> {
 /// retire que la **valeur** dont le nom est exactement un ProgID retenu pour le
 /// programme (`progids`) — un pointeur « Ouvrir avec » qui survivrait à la classe
 /// qu'on supprime. Aucun flou ici : correspondance de nom de ProgID exacte.
-fn open_with_progids(progids: &[String], out: &mut Vec<Candidate>) {
+fn open_with_progids(reg: &dyn Registry, progids: &[String], out: &mut Vec<Candidate>) {
     if progids.is_empty() {
         return;
     }
-    for (root, view, sub, display) in association_hives() {
-        let Some(classes) = Key::open(root, sub, view) else {
+    for (hive, view, sub, display) in association_hives() {
+        let Some(classes) = reg.open(hive, sub, view) else {
             continue;
         };
         for ext in classes.subkey_names() {
@@ -220,13 +223,13 @@ fn open_with_progids(progids: &[String], out: &mut Vec<Candidate>) {
 
 /// Un ProgID ou un protocole : retenu s'il matche le nom / l'éditeur, ou si sa
 /// commande d'ouverture (ou son icône) renvoie dans le dossier d'installation.
-fn class_candidate(ctx: &Context, key: &Key, name_: &str, path: &str) -> Option<Candidate> {
+fn class_candidate(ctx: &Context, key: &dyn RegKey, name_: &str, path: &str) -> Option<Candidate> {
     let name_match = class_match(ctx, name_);
     let into_dir = opens_into_dir(key, ctx);
     if name_match.is_none() && !into_dir {
         return None;
     }
-    let desc = if key.raw_value("URL Protocol").is_some() {
+    let desc = if key.has_value("URL Protocol") {
         format!("Protocole URL « {name_}:// » enregistré par le programme.")
     } else {
         "Type de fichier ou ProgID enregistré par le programme.".to_string()
@@ -244,7 +247,7 @@ fn class_candidate(ctx: &Context, key: &Key, name_: &str, path: &str) -> Option<
 }
 
 /// `Classes\Applications\<exe>` : la fiche par-exécutable (menu « Ouvrir avec »).
-fn registered_applications(ctx: &Context, classes: &Key, display: &str, out: &mut Vec<Candidate>) {
+fn registered_applications(ctx: &Context, classes: &dyn RegKey, display: &str, out: &mut Vec<Candidate>) {
     if ctx.exe_names.is_empty() {
         return;
     }
@@ -264,7 +267,7 @@ fn registered_applications(ctx: &Context, classes: &Key, display: &str, out: &mu
         )
         .signal(Signal::Association("Fiche « Ouvrir avec » de l'exécutable du programme.".into()))
         .signal(Signal::ExeName);
-        if apps.open_sub(actual).is_some_and(|k| opens_into_dir(&k, ctx)) {
+        if apps.open_sub(actual).is_some_and(|k| opens_into_dir(&*k, ctx)) {
             c = c.signal(Signal::ValueIntoDir);
         }
         out.push(c);
@@ -291,7 +294,7 @@ fn strong(m: Option<name::NameMatch>) -> Option<name::NameMatch> {
 /// La commande `shell\open\command` ou l'icône `DefaultIcon` d'une classe
 /// renvoie-t-elle un exécutable du dossier d'installation ? C'est le lien fort
 /// qui rattache un ProgID / protocole au programme retiré.
-fn opens_into_dir(key: &Key, ctx: &Context) -> bool {
+fn opens_into_dir(key: &dyn RegKey, ctx: &Context) -> bool {
     if ctx.install_dir.is_none() {
         return false;
     }
@@ -326,18 +329,18 @@ fn is_shared_or_system(name: &str) -> bool {
     SKIP.contains(&low.as_str())
 }
 
-pub fn find_traces(ctx: &Context, out: &mut Vec<Candidate>) {
-    muicache(ctx, out);
-    app_compat(ctx, out);
-    user_assist(ctx, out);
+pub fn find_traces(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
+    muicache(reg, ctx, out);
+    app_compat(reg, ctx, out);
+    user_assist(reg, ctx, out);
 }
 
-fn muicache(ctx: &Context, out: &mut Vec<Candidate>) {
+fn muicache(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
     const SUB: &str =
         r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
     const DISPLAY: &str =
         r"HKEY_CURRENT_USER\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
-    let Some(key) = Key::open(HKEY_CURRENT_USER, SUB, View::Default) else {
+    let Some(key) = reg.open(Hive::CurrentUser, SUB, View::Default) else {
         return;
     };
     for value in key.value_names() {
@@ -347,14 +350,14 @@ fn muicache(ctx: &Context, out: &mut Vec<Candidate>) {
     }
 }
 
-fn app_compat(ctx: &Context, out: &mut Vec<Candidate>) {
+fn app_compat(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
     const SUB: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
     let hives = [
-        (HKEY_CURRENT_USER, View::Default, format!(r"HKEY_CURRENT_USER\{SUB}")),
-        (HKEY_LOCAL_MACHINE, View::Force64, format!(r"HKEY_LOCAL_MACHINE\{SUB}")),
+        (Hive::CurrentUser, View::Default, format!(r"HKEY_CURRENT_USER\{SUB}")),
+        (Hive::LocalMachine, View::Force64, format!(r"HKEY_LOCAL_MACHINE\{SUB}")),
     ];
-    for (root, view, display) in hives {
-        let Some(key) = Key::open(root, SUB, view) else {
+    for (hive, view, display) in hives {
+        let Some(key) = reg.open(hive, SUB, view) else {
             continue;
         };
         for value in key.value_names() {
@@ -366,15 +369,15 @@ fn app_compat(ctx: &Context, out: &mut Vec<Candidate>) {
 }
 
 /// UserAssist : les noms de valeur sont des chemins encodés en ROT13 (piège 13).
-fn user_assist(ctx: &Context, out: &mut Vec<Candidate>) {
+fn user_assist(reg: &dyn Registry, ctx: &Context, out: &mut Vec<Candidate>) {
     const BASE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\UserAssist";
     const DISPLAY: &str =
         r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\UserAssist";
-    let Some(base) = Key::open(HKEY_CURRENT_USER, BASE, View::Default) else {
+    let Some(base) = reg.open(Hive::CurrentUser, BASE, View::Default) else {
         return;
     };
     for guid in base.subkey_names() {
-        let Some(count) = Key::open(HKEY_CURRENT_USER, &format!(r"{BASE}\{guid}\Count"), View::Default)
+        let Some(count) = reg.open(Hive::CurrentUser, &format!(r"{BASE}\{guid}\Count"), View::Default)
         else {
             continue;
         };
@@ -426,7 +429,7 @@ fn rot13(s: &str) -> String {
         .collect()
 }
 
-fn points_into_dir(key: &Key, ctx: &Context) -> bool {
+fn points_into_dir(key: &dyn RegKey, ctx: &Context) -> bool {
     const HINTS: &[&str] = &[
         "InstallLocation", "InstallDir", "InstallPath", "Install_Dir", "Path", "Location",
         "AppPath", "InstallFolder", "Directory",
@@ -434,34 +437,39 @@ fn points_into_dir(key: &Key, ctx: &Context) -> bool {
     HINTS.iter().filter_map(|h| key.string(h)).any(|v| ctx.inside_install_dir(&canon(&v)))
 }
 
-fn exists(display: &str) -> bool {
-    let Some((root, sub)) = crate::registry::split_display(display) else {
+fn exists(reg: &dyn Registry, display: &str) -> bool {
+    let Some((root, sub)) = display.split_once('\\') else {
         return false;
     };
-    Key::open(root, sub, View::Force64).is_some()
+    let hive = match root {
+        "HKEY_LOCAL_MACHINE" => Hive::LocalMachine,
+        "HKEY_CURRENT_USER" => Hive::CurrentUser,
+        _ => return false,
+    };
+    reg.open(hive, sub, View::Force64).is_some()
 }
 
-fn software_hives() -> [(HKEY, View, &'static str); 3] {
+fn software_hives() -> [(Hive, View, &'static str); 3] {
     [
-        (HKEY_LOCAL_MACHINE, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE"),
-        (HKEY_LOCAL_MACHINE, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node"),
-        (HKEY_CURRENT_USER, View::Default, r"HKEY_CURRENT_USER\SOFTWARE"),
+        (Hive::LocalMachine, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE"),
+        (Hive::LocalMachine, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node"),
+        (Hive::CurrentUser, View::Default, r"HKEY_CURRENT_USER\SOFTWARE"),
     ]
 }
 
-fn app_paths_hives() -> [(HKEY, View, &'static str); 3] {
+fn app_paths_hives() -> [(Hive, View, &'static str); 3] {
     [
-        (HKEY_LOCAL_MACHINE, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
-        (HKEY_LOCAL_MACHINE, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
-        (HKEY_CURRENT_USER, View::Default, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+        (Hive::LocalMachine, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+        (Hive::LocalMachine, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
+        (Hive::CurrentUser, View::Default, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
     ]
 }
 
-fn run_hives() -> [(HKEY, View, &'static str); 3] {
+fn run_hives() -> [(Hive, View, &'static str); 3] {
     [
-        (HKEY_LOCAL_MACHINE, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion"),
-        (HKEY_LOCAL_MACHINE, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion"),
-        (HKEY_CURRENT_USER, View::Default, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion"),
+        (Hive::LocalMachine, View::Force64, r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion"),
+        (Hive::LocalMachine, View::Force32, r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion"),
+        (Hive::CurrentUser, View::Default, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion"),
     ]
 }
 
@@ -470,23 +478,23 @@ fn run_hives() -> [(HKEY, View, &'static str); 3] {
 /// 64 bits) : les ProgID et protocoles ne sont pas redirigés par WOW64, donc lire
 /// le chemin exact évite les pièges de reflet et vise la clé physique qu'on
 /// retirera.
-fn association_hives() -> [(HKEY, View, &'static str, &'static str); 3] {
+fn association_hives() -> [(Hive, View, &'static str, &'static str); 3] {
     [
-        (HKEY_LOCAL_MACHINE, View::Force64, r"SOFTWARE\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"),
-        (HKEY_LOCAL_MACHINE, View::Force64, r"SOFTWARE\WOW6432Node\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes"),
-        (HKEY_CURRENT_USER, View::Default, r"Software\Classes", r"HKEY_CURRENT_USER\SOFTWARE\Classes"),
+        (Hive::LocalMachine, View::Force64, r"SOFTWARE\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"),
+        (Hive::LocalMachine, View::Force64, r"SOFTWARE\WOW6432Node\Classes", r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes"),
+        (Hive::CurrentUser, View::Default, r"Software\Classes", r"HKEY_CURRENT_USER\SOFTWARE\Classes"),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{Confidence, ScanSeed};
+    use crate::scan::{Confidence, Residue, ScanSeed};
     use std::iter::once;
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, KEY_WRITE,
-        REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
 
     #[test]
@@ -498,6 +506,166 @@ mod tests {
             assert!(!is_shared_or_system(owned), "{owned} ne devrait pas être écarté");
         }
     }
+
+    // ---- Palier hermétique : le finder rejoué sur un registre en mémoire. ----
+    //
+    // Aucune clé réelle, aucun mutex de sérialisation : ces tests figent le
+    // comportement du finder de bout en bout (candidats → scoring → vetos) sur un
+    // registre choisi, ce que la CI exécute. C'est le filet de régression du
+    // chantier phase 5, dont le joint d'environnement (`super::env`) est le socle.
+
+    use crate::scan::env::Fixture;
+    use crate::scan::score::finalize;
+    use crate::scan::Guard;
+
+    fn residues(seed: &ScanSeed, reg: &dyn Registry) -> Vec<Residue> {
+        let ctx = Context::new(seed);
+        let inventory = crate::inventory::Inventory { programs: Vec::new(), warnings: Vec::new() };
+        let guard = Guard::new(seed, &inventory);
+        let mut candidates = Vec::new();
+        find(reg, &ctx, &mut candidates);
+        find_traces(reg, &ctx, &mut candidates);
+        candidates.into_iter().filter_map(|c| finalize(c, &ctx, &guard)).collect()
+    }
+
+    fn seed() -> ScanSeed {
+        ScanSeed {
+            name: "ExereseGolden".into(),
+            publisher: Some("ExereseSoft".into()),
+            install_dir: Some(r"C:\Program Files\ExereseGolden".into()),
+            registry_key: Some(
+                r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ExereseGolden"
+                    .into(),
+            ),
+            executables: vec![r"C:\Program Files\ExereseGolden\golden.exe".into()],
+            captured_shortcuts: Vec::new(),
+        }
+    }
+
+    /// Le registre réel d'une désinstallation qui a laissé ses traces, reconstitué
+    /// en mémoire : entrée Uninstall orpheline, clé `Software\<App>` pointant vers
+    /// le dossier, App Paths, valeur Run, protocole URL, et une trace MuiCache.
+    fn golden_registry() -> Fixture {
+        let cu = Hive::CurrentUser;
+        let cmd = r#""C:\Program Files\ExereseGolden\golden.exe" "%1""#;
+        Fixture::new()
+            // L'entrée Uninstall que le désinstalleur aurait dû retirer.
+            .key(cu, View::Default, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ExereseGolden")
+            // Software\<App> avec une valeur qui renvoie au dossier d'installation.
+            .value(cu, View::Default, r"SOFTWARE\ExereseGolden", "InstallLocation", r"C:\Program Files\ExereseGolden")
+            // App Paths nommée d'après l'exécutable.
+            .key(cu, View::Default, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\golden.exe")
+            // Une valeur Run dont la commande relance l'exe du dossier.
+            .value(cu, View::Default, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ExereseGolden", cmd)
+            // Un protocole URL dont l'ouverture renvoie au dossier.
+            .value(cu, View::Default, r"Software\Classes\ExereseGolden.Protocol", "URL Protocol", "")
+            .value(cu, View::Default, r"Software\Classes\ExereseGolden.Protocol\shell\open\command", "", cmd)
+            // Une trace d'exécution cosmétique (nom de valeur = chemin de l'exe).
+            .value(
+                cu,
+                View::Default,
+                r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+                r"C:\Program Files\ExereseGolden\golden.exe.FriendlyAppName",
+                "ExereseGolden",
+            )
+    }
+
+    fn find_path<'a>(residues: &'a [Residue], path: &str) -> Option<&'a Residue> {
+        residues.iter().find(|r| r.path.eq_ignore_ascii_case(path))
+    }
+
+    #[test]
+    fn rapport_deterministe_sur_un_registre_reconstitue() {
+        let reg = golden_registry();
+        let r = residues(&seed(), &reg);
+
+        let uninstall = find_path(
+            &r,
+            r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ExereseGolden",
+        )
+        .expect("l'entrée Uninstall orpheline");
+        assert_eq!(uninstall.confidence, Confidence::TresSur);
+        assert_eq!(uninstall.score, 100);
+
+        let software =
+            find_path(&r, r"HKEY_CURRENT_USER\SOFTWARE\ExereseGolden").expect("la clé Software\\<App>");
+        assert_eq!(software.confidence, Confidence::TresSur, "nom exact + renvoi au dossier");
+        assert!(software.evidence.iter().any(|e| e.contains("Renvoie vers le dossier")));
+
+        let app_path = find_path(
+            &r,
+            r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\golden.exe",
+        )
+        .expect("l'entrée App Paths");
+        assert_eq!(app_path.confidence, Confidence::Sur);
+
+        let run =
+            find_path(&r, r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Run")
+                .expect("la valeur Run");
+        assert_eq!(run.category, Category::Startup);
+        assert_eq!(run.value_name.as_deref(), Some("ExereseGolden"));
+        assert_eq!(run.confidence, Confidence::TresSur);
+
+        let proto = find_path(&r, r"HKEY_CURRENT_USER\SOFTWARE\Classes\ExereseGolden.Protocol")
+            .expect("le protocole URL");
+        assert_eq!(proto.confidence, Confidence::TresSur);
+        assert!(proto.evidence.iter().any(|e| e.contains("Protocole URL")));
+
+        let trace = r.iter().find(|r| r.category == Category::Traces).expect("la trace MuiCache");
+        assert_eq!(trace.confidence, Confidence::Douteux, "une trace reste toujours cosmétique");
+
+        assert!(r.iter().all(|r| r.protected.is_none()), "rien de vétôté sur ce registre");
+    }
+
+    /// La zone `Classes` est partagée : seule la classe rattachée au programme
+    /// sort. Une extension, un conteneur COM et un ProgID étranger restent intacts.
+    #[test]
+    fn les_classes_partagees_et_etrangeres_ne_sortent_pas() {
+        let cu = Hive::CurrentUser;
+        let cmd = r#""C:\Program Files\ExereseGolden\golden.exe" "%1""#;
+        let reg = Fixture::new()
+            .value(cu, View::Default, r"Software\Classes\ExereseGolden.Protocol\shell\open\command", "", cmd)
+            .key(cu, View::Default, r"Software\Classes\.exrxgold")
+            .key(cu, View::Default, r"Software\Classes\CLSID\{00000000-0000-0000-0000-000000000000}")
+            .key(cu, View::Default, r"Software\Classes\Foreign.Thing");
+
+        let r = residues(&seed(), &reg);
+        let classes: Vec<_> = r
+            .iter()
+            .filter(|r| r.path.to_lowercase().contains(r"\classes\"))
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(
+            classes,
+            [r"HKEY_CURRENT_USER\SOFTWARE\Classes\ExereseGolden.Protocol"],
+            "seule la classe du programme est proposée"
+        );
+    }
+
+    /// Une valeur `.ext\OpenWithProgids` nommée d'après un ProgID du programme est
+    /// proposée (Sûr) ; un ProgID étranger listé sous la même extension ne l'est
+    /// jamais, et la clé `.ext` partagée non plus — hermétique, sans registre réel.
+    #[test]
+    fn openwithprogids_du_programme_seul_sur_une_extension_partagee() {
+        let cu = Hive::CurrentUser;
+        let cmd = r#""C:\Program Files\ExereseGolden\golden.exe" "%1""#;
+        let reg = Fixture::new()
+            .value(cu, View::Default, r"Software\Classes\ExereseGolden.Doc\shell\open\command", "", cmd)
+            .value(cu, View::Default, r"Software\Classes\.exrxgold\OpenWithProgids", "ExereseGolden.Doc", "")
+            .value(cu, View::Default, r"Software\Classes\.exrxgold\OpenWithProgids", "Foreign.App.1", "");
+
+        let r = residues(&seed(), &reg);
+        let owp: Vec<_> = r
+            .iter()
+            .filter(|r| r.kind == ResidueKind::RegistryValue && r.path.to_lowercase().contains("openwithprogids"))
+            .collect();
+        assert_eq!(owp.len(), 1, "seule la valeur du programme sort");
+        assert_eq!(owp[0].value_name.as_deref(), Some("ExereseGolden.Doc"));
+        assert_eq!(owp[0].confidence, Confidence::Sur, "lien précis, sous la présélection");
+        assert!(r.iter().all(|r| r.value_name.as_deref() != Some("Foreign.App.1")));
+    }
+
+    // ---- Palier machine : de vraies clés HKCU jetables, sérialisées. ----
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(once(0)).collect()

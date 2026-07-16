@@ -8,11 +8,29 @@ use windows::Win32::System::Registry::{
 
 pub use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
     Default,
     Force64,
     Force32,
+}
+
+/// La ruche visée, dite indépendamment du handle Win32 : le joint d'environnement
+/// du scan (`scan/env.rs`) s'exprime en `Hive`, et `hkey()` retombe sur le handle
+/// réel côté production. Un fixture de test, lui, n'a besoin que de la ruche.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Hive {
+    LocalMachine,
+    CurrentUser,
+}
+
+impl Hive {
+    pub fn hkey(self) -> HKEY {
+        match self {
+            Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+            Hive::CurrentUser => HKEY_CURRENT_USER,
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {

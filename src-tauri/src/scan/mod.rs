@@ -3,6 +3,7 @@
 //! qu'un rapport — jamais une suppression. La phase 5 consommera un rapport
 //! revu ; l'inverse n'existe pas.
 
+mod env;
 mod files;
 mod links;
 mod name;
@@ -142,11 +143,12 @@ pub fn run(seed: &ScanSeed, inventory: &Inventory) -> ScanReport {
     let ctx = score::Context::new(seed);
     let guard = veto::Guard::new(seed, inventory);
 
+    let reg = env::LiveRegistry;
     let mut candidates = Vec::new();
     files::find(seed, &ctx, &mut candidates);
     links::find(seed, &ctx, &mut candidates);
-    registry::find(&ctx, &mut candidates);
-    registry::find_traces(&ctx, &mut candidates);
+    registry::find(&reg, &ctx, &mut candidates);
+    registry::find_traces(&reg, &ctx, &mut candidates);
     system::find(&ctx, &mut candidates);
 
     let mut residues: Vec<Residue> =
