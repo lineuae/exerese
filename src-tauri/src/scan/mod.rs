@@ -8,6 +8,7 @@ mod links;
 mod name;
 mod registry;
 mod score;
+mod signature;
 mod system;
 mod veto;
 

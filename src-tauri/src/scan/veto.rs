@@ -19,7 +19,7 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 
 use super::score::canon;
-use super::{name, ResidueKind, ScanSeed};
+use super::{name, signature, ResidueKind, ScanSeed};
 use crate::inventory::Inventory;
 
 const TRUSTED_INSTALLER_SID: &str =
@@ -40,6 +40,10 @@ pub struct Guard {
     other_dirs: Vec<(String, String)>,
     other_names: Vec<(String, String)>,
     seed_is_runtime: bool,
+    /// Les jetons distinctifs de l'éditeur visé (son certificat de signature) :
+    /// un fichier signé par lui est son propre résidu (à retirer) ; signé par un
+    /// autre, il est protégé. Vide si l'éditeur est inconnu.
+    target_brands: Vec<String>,
     machine_zones: Vec<String>,
     /// Racines qu'on ne propose jamais entières : C:\Windows, une racine de
     /// lecteur nue, la racine nue d'une zone (Program Files sans app). Défense
@@ -98,10 +102,13 @@ impl Guard {
             }
         }
 
+        let target_brands = seed.publisher.as_deref().map(company_brands).unwrap_or_default();
+
         Guard {
             other_dirs,
             other_names,
             seed_is_runtime: is_runtime(&seed.name),
+            target_brands,
             machine_zones,
             windir: env_canon("SystemRoot").unwrap_or_default(),
             zone_roots,
@@ -161,7 +168,28 @@ impl Guard {
         if self.machine_zones.iter().any(|z| under(&low, z)) && is_trusted_installer(path) {
             return Some("Protégé par Windows (propriété TrustedInstaller).".to_string());
         }
+
+        // Un fichier signé par un tiers — au premier chef Microsoft — n'est pas un
+        // résidu du programme qu'on retire : on le protège. Signé par l'éditeur
+        // visé lui-même, c'est bien son fichier, laissé retirable.
+        if kind == ResidueKind::File {
+            if let Some(subject) = signature::signer(path) {
+                if !self.signer_is_target(&subject) {
+                    return Some(if is_microsoft(&subject) {
+                        format!("Signé par Microsoft (« {subject} ») — composant système laissé en place.")
+                    } else {
+                        format!("Signé par « {subject} », un éditeur distinct — laissé en place.")
+                    });
+                }
+            }
+        }
         None
+    }
+
+    /// Le sujet du certificat partage un jeton distinctif avec l'éditeur visé :
+    /// c'est son propre fichier signé, donc retirable — jamais protégé de ce fait.
+    fn signer_is_target(&self, subject: &str) -> bool {
+        company_brands(subject).iter().any(|b| self.target_brands.contains(b))
     }
 }
 
@@ -212,6 +240,34 @@ fn forbidden_registry(kind: ResidueKind, display: &str) -> bool {
 fn is_runtime(name: &str) -> bool {
     let low = name.to_lowercase();
     RUNTIME_MARKERS.iter().any(|m| low.contains(m))
+}
+
+/// Les sujets Authenticode de Microsoft commencent tous par « Microsoft »
+/// (« Microsoft Corporation », « Microsoft Windows »…).
+fn is_microsoft(subject: &str) -> bool {
+    subject.to_lowercase().starts_with("microsoft")
+}
+
+/// Formes juridiques sans valeur d'identité : « Foobar Inc » et « Foobar
+/// Corporation » désignent le même éditeur. Retirées avant de comparer un sujet
+/// de certificat à l'éditeur visé.
+const CORP_SUFFIXES: &[&str] = &[
+    "inc", "incorporated", "corp", "corporation", "co", "company", "llc", "llp",
+    "ltd", "limited", "gmbh", "sa", "sas", "sarl", "ag", "ab", "spa", "srl", "plc", "pty", "the",
+];
+
+/// Les jetons distinctifs d'un nom d'éditeur : alphanumériques minuscules, hors
+/// forme juridique, au moins quatre caractères. « Microsoft Corporation » →
+/// `[microsoft]`. On garde les mots d'entreprise (Microsoft, Google) que la
+/// normalisation des noms de programme, elle, écarte comme génériques.
+fn company_brands(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in name.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        if tok.len() >= 4 && !CORP_SUFFIXES.contains(&tok) && !out.iter().any(|o| o == tok) {
+            out.push(tok.to_string());
+        }
+    }
+    out
 }
 
 /// Propriétaire TrustedInstaller = fichier de composant Windows : intouchable,
@@ -352,5 +408,48 @@ mod tests {
         assert!(g.veto(RegistryKey, r"HKEY_CURRENT_USER\SOFTWARE\OtherApp", "x").is_none());
         // Un chemin d'app ordinaire, non runtime, hors des autres dossiers : rien.
         assert!(g.veto(Folder, r"C:\Program Files\Target\bin", "bin").is_none());
+    }
+
+    #[test]
+    fn company_brands_ignore_les_formes_juridiques() {
+        assert_eq!(company_brands("Microsoft Corporation"), vec!["microsoft"]);
+        assert_eq!(company_brands("Foobar Inc."), vec!["foobar"]);
+        assert_eq!(company_brands("Valve"), vec!["valve"]);
+        assert!(company_brands("Ltd").is_empty()); // que du bruit juridique
+    }
+
+    /// Le veto « fichier signé » de bout en bout, sur un vrai binaire système à
+    /// signature **embarquée**. Passe si la machine n'en expose aucun.
+    #[test]
+    fn veto_protege_un_fichier_signe_par_un_editeur_distinct() {
+        let candidates = [
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\notepad.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ];
+        let Some(signed) = candidates.into_iter().find(|p| signature::signer(p).is_some()) else {
+            println!("aucun binaire à signature embarquée — test ignoré");
+            return;
+        };
+
+        // Éditeur visé « Foobar » : le fichier signé Microsoft lui est étranger.
+        let stranger = guard("Foobar", Vec::new());
+        let reason = stranger.veto(ResidueKind::File, signed, "exe");
+        assert!(
+            reason.as_deref().is_some_and(|m| m.contains("Microsoft")),
+            "un binaire signé Microsoft doit être protégé pour une autre cible : {reason:?}"
+        );
+        // Un dossier ne déclenche jamais la vérification de signature.
+        assert!(stranger.veto(ResidueKind::Folder, signed, "exe").is_none());
+
+        // Éditeur visé Microsoft : c'est son propre fichier → retirable.
+        let mut ms = seed("Un composant");
+        ms.publisher = Some("Microsoft Corporation".into());
+        let owner = Guard::new(&ms, &Inventory { programs: Vec::new(), warnings: Vec::new() });
+        assert!(
+            owner.veto(ResidueKind::File, signed, "exe").is_none(),
+            "l'éditeur signataire retire ses propres fichiers"
+        );
     }
 }
