@@ -384,6 +384,19 @@ fn sweep_empty_parents_collect(
 }
 
 fn is_empty_dir(path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    // Une jonction n'est jamais « un dossier devenu vide » : `read_dir` lirait à
+    // travers elle et jugerait sur le contenu de sa cible, pas du lien. On refuse
+    // donc de la balayer — piège 12, on retirerait le lien sur la foi de sa cible.
+    // `measure` et les finders appliquent déjà ce saut ; c'était la seule passe
+    // qui y échappait.
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return false;
+    }
     std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
 }
 
@@ -911,5 +924,40 @@ mod tests {
         assert!(hkcu_key_exists(&sibling_sub), "la sous-clé sœur reste intacte");
 
         let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{pub_sub}"), "/f"]).output();
+    }
+
+    /// Piège 12, la passe des parents vides : une jonction pointant sur un dossier
+    /// vide ne doit jamais compter comme « vide » — sinon le balayage recyclerait
+    /// le lien sur la foi de sa cible. On la fabrique avec `mklink /J` (sans admin).
+    #[test]
+    fn is_empty_dir_ne_suit_pas_une_jonction() {
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("exerese-junction-{pid}"));
+        let target = root.join("target");
+        let real_empty = root.join("empty");
+        let link = root.join("link");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&real_empty).unwrap();
+
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !made {
+            std::fs::remove_dir_all(&root).ok();
+            println!("mklink indisponible — test ignoré");
+            return;
+        }
+
+        assert!(is_empty_dir(&real_empty.to_string_lossy()), "un vrai dossier vide est balayable");
+        assert!(
+            !is_empty_dir(&link.to_string_lossy()),
+            "une jonction vers un dossier vide n'est jamais jugée vide (piège 12)"
+        );
+
+        std::fs::remove_dir(&link).ok();
+        std::fs::remove_dir_all(&root).ok();
     }
 }
