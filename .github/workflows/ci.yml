@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Lecture seule par défaut ; le job « release » élève ses propres droits.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Contrôles (clippy · svelte-check · tests · build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      # windows-latest fournit Rust MSVC ; on garantit seulement le composant.
+      - name: clippy (composant)
+        run: rustup component add clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - run: npm ci
+
+      - name: svelte-check
+        run: npm run check
+
+      - name: clippy
+        run: cargo clippy --lib --tests --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      # Palier vérifiable seulement : logique pure + intégration déterministe sur
+      # cibles jetables. Les harnais machine restent en #[ignore] (cf. PROJECT.md).
+      - name: tests
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: build (frontend)
+        run: npm run build
+
+  release:
+    name: Installateur + Release (sur tag)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write # créer la Release
+      id-token: write # OIDC pour l'attestation
+      attestations: write # provenance Sigstore
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - run: npm ci
+
+      - name: build (installateur NSIS)
+        shell: pwsh
+        run: |
+          # Repartir d'un dossier de bundle propre : le cache de `target` peut
+          # ramener un installateur d'une version antérieure.
+          Remove-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" -Force -ErrorAction SilentlyContinue
+          npm run tauri build
+
+      - name: Localiser l'installateur + SHA-256
+        id: dist
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" |
+                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "installateur NSIS introuvable" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$($exe.FullName).sha256" -Value "$hash  $($exe.Name)" -Encoding ascii
+          "path=$($exe.FullName)"   >> $env:GITHUB_OUTPUT
+          "name=$($exe.Name)"       >> $env:GITHUB_OUTPUT
+          "sha256=$hash"            >> $env:GITHUB_OUTPUT
+
+      # Preuve « ce .exe vient de ce commit via ce workflow » (Sigstore + Rekor,
+      # journal de transparence). Gratuit et vérifiable une fois le dépôt public ;
+      # toléré en échec tant qu'il est privé, où l'attestation n'est pas exposée.
+      - name: Attestation de provenance
+        uses: actions/attest-build-provenance@v1
+        continue-on-error: true
+        with:
+          subject-path: ${{ steps.dist.outputs.path }}
+
+      - name: Release GitHub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @(
+            'Installateur Windows non signé — au premier lancement, SmartScreen prévient : « Informations complémentaires » puis « Exécuter quand même » (cf. README).',
+            '',
+            'SHA-256 : ${{ steps.dist.outputs.sha256 }}  ${{ steps.dist.outputs.name }}',
+            '',
+            'Vérifier la provenance (une fois le dépôt public) :',
+            'gh attestation verify ${{ steps.dist.outputs.name }} --repo ${{ github.repository }}'
+          )
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          gh release create '${{ github.ref_name }}' `
+            '${{ steps.dist.outputs.path }}' `
+            '${{ steps.dist.outputs.path }}.sha256' `
+            --title 'exérèse ${{ github.ref_name }}' `
+            --notes-file notes.md
