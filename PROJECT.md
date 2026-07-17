@@ -69,7 +69,7 @@ exerese/
 │       ├── forced.rs         retrait forcé (phase 7) : amorce un scan pour un orphelin ou un portable depuis un dossier ou un exe pointé ; refuse d'emblée une cible dangereuse (zone partagée, dossier de Windows, programme installé sain → sa désinstallation native)
 │       ├── inventory/        registry_apps + store_apps + resolve (chaîne de replis) + icons
 │       ├── uninstall/        snapshot (instantané pré-désinstallation) + launch (parse/ShellExecute/Store) + probe de fin
-│       ├── scan/             moteur pur : env (joint d'environnement : les finders lisent l'OS via des traits Registry/RegKey, FileSystem, SystemObjects — providers Live en prod, fixtures en mémoire pour les tests —, socle du rejeu déterministe ; seul `links` reste vif), name (normalisation+Sift4), files/links/registry/system (finders par zone ; files couvre le dossier d'installation, les zones blanches et le dossier racine resté vide quand l'install dir était un sous-dossier ; registry couvre Software\App, App Paths, Run, et les associations ProgID/protocoles sous Classes ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), signature (signataire Authenticode d'un fichier via CryptQueryObject/CertGetNameStringW), veto (cross-réf, runtimes, TrustedInstaller, fichier signé Microsoft ou éditeur tiers — Guard réutilisée par remove), mod (seed→run→report→persist)
+│       ├── scan/             moteur pur : env (joint d'environnement : les quatre finders lisent l'OS via des traits Registry/RegKey, FileSystem, SystemObjects, Shortcuts — providers Live en prod, fixtures en mémoire pour les tests —, socle du rejeu déterministe et des rapports dorés), name (normalisation+Sift4), files/links/registry/system (finders par zone ; files couvre le dossier d'installation, les zones blanches et le dossier racine resté vide quand l'install dir était un sous-dossier ; links = raccourcis résolus (COM) + dossiers de menu vides ; registry couvre Software\App, App Paths, Run, et les associations ProgID/protocoles sous Classes ; system = services SCM + tâches planifiées dont l'exe est dans le dossier d'installation), score (signaux→confiance+preuves FR), signature (signataire Authenticode d'un fichier via CryptQueryObject/CertGetNameStringW), veto (cross-réf, runtimes, TrustedInstaller, fichier signé Microsoft ou éditeur tiers — Guard réutilisée par remove), mod (seed→run/run_in→report→persist ; run_in injecte les providers, socle des rapports dorés sur instantanés réels)
 │       └── remove/            retrait réversible (phase 5+) : preflight (existence+vetos, inventaire frais), files (Recycler IFileOperation, RAII COM), registry (export/import reg.exe, .reg d'une valeur, RegDeleteTree/Value), system (services SCM + tâches ; définition journalisée puis suppression API, sans corbeille), restore_point (SRSetRestorePoint), elevate (reprise élevée : relance « runas » côté GUI + rejeu headless de la branche --elevated-op), journal (manifeste + .reg + défs système), mod (pré-vol→sauvegarde→retrait→balayage des parents vides **multi-niveaux**, arrêté aux racines de zone→journal ; undo ; history ; elevate_operation ; replay_from_dir)
 ├── scripts/gen-icon.ps1      icône placeholder (GDI+, sans outillage externe)
 └── assets/icon-source.png    1024×1024, nourrit `npm run tauri -- icon`
@@ -77,9 +77,11 @@ exerese/
 
 Les tests backend se lisent en deux paliers. Par défaut, `cargo test --lib`
 (depuis src-tauri) exécute le palier vérifiable : la logique pure (poids et
-seuils du scoring, vetos, sérialisation .reg), les scans dorés des finders
-(registre, fichiers, objets système) rejoués sur un environnement en mémoire (le
-joint `scan/env.rs`), et
+seuils du scoring, vetos, sérialisation .reg), les scans dorés des quatre finders
+(registre, fichiers, objets système, raccourcis) rejoués sur un environnement en
+mémoire (le joint `scan/env.rs`), les rapports dorés de bout en bout — un
+instantané réel (`…\snapshots\`) rejoué par `run_in` sur son environnement
+reconstitué (`scan/mod.rs`) —, et
 l'intégration déterministe sur cibles jetables (clés HKCU, dossiers %TEMP%,
 tâches par-utilisateur) — c'est ce que la CI passera. Les harnais d'inspection et de mesure, eux, dépendent de la
 machine (inventaire réel, choix d'une app installée, perf) : marqués
