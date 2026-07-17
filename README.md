@@ -71,6 +71,33 @@ corbeille, chaque clé est sauvegardée avant suppression, et chaque nettoyage
 s'annule. Si vous préférez ne rien exécuter que vous n'ayez vu, le plus sûr reste
 de construire depuis les sources.
 
+## Vérifier le téléchargement
+
+À défaut de signature d'éditeur, exérèse rend son binaire *vérifiable* — plutôt
+que de chercher à masquer l'avertissement. Deux garanties, du plus simple au plus
+fort.
+
+L'**empreinte SHA-256** accompagne chaque release (`exerese_x.y.z_x64-setup.exe.sha256`).
+Comparez-la à celle du fichier reçu :
+
+```powershell
+(Get-FileHash exerese_x.y.z_x64-setup.exe -Algorithm SHA256).Hash
+```
+
+La **provenance de construction** va plus loin : les versions produites par
+l'intégration continue portent une attestation Sigstore, inscrite au journal de
+transparence Rekor, qui prouve que cet exécutable précis est sorti d'un commit
+donné via le workflow public du dépôt — pas d'une machine tierce, sans retouche.
+Avec [GitHub CLI](https://cli.github.com) :
+
+```powershell
+gh attestation verify exerese_x.y.z_x64-setup.exe --repo lineuae/exerese
+```
+
+L'identité engagée est celle du dépôt, jamais une identité personnelle. Rien de
+tout cela ne lève l'avertissement SmartScreen — seule une réputation d'éditeur le
+fait — mais on sait, de façon vérifiable, ce que l'on exécute.
+
 ## Construire depuis les sources
 
 Prérequis : [Rust](https://rustup.rs) (chaîne MSVC), [Node](https://nodejs.org)
