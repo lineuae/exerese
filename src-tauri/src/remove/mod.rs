@@ -654,8 +654,12 @@ mod tests {
         let _serial = crate::testlock::serial();
         let pid = std::process::id();
 
-        let dir = std::env::temp_dir().join(format!("exerese-task-{pid}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        let raw = std::env::temp_dir().join(format!("exerese-task-{pid}"));
+        std::fs::create_dir_all(&raw).unwrap();
+        // Forme longue comme en production (cf. le résolveur) : sur le runner CI,
+        // un %TEMP% en 8.3 ne matcherait pas l'action de la tâche, redéployée en long.
+        let raw_str = raw.to_string_lossy().into_owned();
+        let dir = std::path::PathBuf::from(crate::inventory::resolve::long_path(&raw_str).unwrap_or(raw_str));
         let exe = dir.join("widget.exe");
         std::fs::write(&exe, b"x").unwrap();
         let task = format!(r"\exerese-test-{pid}");

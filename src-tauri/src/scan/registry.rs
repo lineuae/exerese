@@ -705,8 +705,13 @@ mod tests {
     #[test]
     fn trouve_un_protocole_dont_la_commande_renvoie_au_dossier() {
         let _serial = crate::testlock::serial();
-        let dir = std::env::temp_dir().join(format!("exerese-assoc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let raw = std::env::temp_dir().join(format!("exerese-assoc-{}", std::process::id()));
+        std::fs::create_dir_all(&raw).unwrap();
+        // Forme longue, comme le résolveur d'inventaire en production : un %TEMP%
+        // rendu en 8.3 (utilisateur de plus de huit caractères — `RUNNER~1` en CI)
+        // ne matcherait pas la commande, que le finder, lui, redéploie en long.
+        let raw_str = raw.to_string_lossy().into_owned();
+        let dir = std::path::PathBuf::from(crate::inventory::resolve::long_path(&raw_str).unwrap_or(raw_str));
         let exe = dir.join("proto-app.exe");
         std::fs::write(&exe, b"x").unwrap();
 

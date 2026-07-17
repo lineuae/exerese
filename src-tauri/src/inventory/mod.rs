@@ -1,5 +1,5 @@
 mod registry_apps;
-mod resolve;
+pub(crate) mod resolve;
 mod store_apps;
 
 pub mod icons;

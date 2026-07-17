@@ -309,7 +309,7 @@ pub fn is_msiexec(exe: &str) -> bool {
 /// La forme longue d'un chemin court 8.3 (`C:\PROGRA~1\…`), si la cible existe
 /// encore. Les UninstallString et ImagePath d'installeurs anciens en portent ;
 /// non redéployés, ils échappent à toute comparaison canonique.
-fn long_path(path: &str) -> Option<String> {
+pub(crate) fn long_path(path: &str) -> Option<String> {
     if !path.contains('~') {
         return None;
     }
