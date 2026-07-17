@@ -174,13 +174,6 @@ fn root_name_signal(name: &str, ctx: &Context) -> Option<Signal> {
     ctx.distinctive_publisher().and_then(|p| name::match_name(p, name)).map(Signal::PublisherName)
 }
 
-/// Un dossier réellement vide (0 entrée) — jamais un dossier illisible. Reste une
-/// lecture directe pour le finder de raccourcis, qui n'est pas encore passé au
-/// joint. Le caller a déjà écarté les points de reparse.
-pub(super) fn is_empty_dir(path: &Path) -> bool {
-    std::fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
-}
-
 /// Dossiers-point à la racine du profil (`.vscode`, `.gradle`…) : données de
 /// configuration ou d'état, toujours Douteux. Le nom dérive du programme
 /// (`.windsurf`) ou, à défaut, de l'éditeur (`.codeium`, où Windsurf — publié par

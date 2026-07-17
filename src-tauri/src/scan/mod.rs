@@ -137,21 +137,43 @@ pub enum Confidence {
     Douteux,
 }
 
-/// Le point d'entrée pur. Les finders proposent des candidats par zone
-/// blanche ; le scoring et les vetos décident. Aucune écriture.
+/// Le point d'entrée pur, sur l'environnement réel. Les finders proposent des
+/// candidats par zone blanche ; le scoring et les vetos décident. Aucune écriture.
 pub fn run(seed: &ScanSeed, inventory: &Inventory) -> ScanReport {
+    run_in(
+        seed,
+        inventory,
+        &env::LiveRegistry,
+        &env::LiveFileSystem,
+        &system::LiveSystemObjects,
+        &links::LiveShortcuts,
+    )
+}
+
+/// Le moteur, providers injectés. `run` lui passe l'environnement réel ; un test
+/// doré lui passe un environnement reconstitué en mémoire (registre, disque,
+/// raccourcis, objets système) pour figer un rapport hors-machine, ce que la CI
+/// exécute. Le `Guard` reste vif, mais sur des résidus de programmes tiers ses
+/// seules lectures machine (propriété TrustedInstaller, signature) rendent un
+/// verdict constant : ils ne sont jamais possédés par TrustedInstaller ni signés
+/// par un autre éditeur — le rejeu reste donc déterministe.
+fn run_in(
+    seed: &ScanSeed,
+    inventory: &Inventory,
+    reg: &dyn env::Registry,
+    fs: &dyn env::FileSystem,
+    sys: &dyn env::SystemObjects,
+    sc: &dyn env::Shortcuts,
+) -> ScanReport {
     let ctx = score::Context::new(seed);
     let guard = veto::Guard::new(seed, inventory);
 
-    let reg = env::LiveRegistry;
-    let fs = env::LiveFileSystem;
-    let sys = system::LiveSystemObjects;
     let mut candidates = Vec::new();
-    files::find(&fs, seed, &ctx, &mut candidates);
-    links::find(seed, &ctx, &mut candidates);
-    registry::find(&reg, &ctx, &mut candidates);
-    registry::find_traces(&reg, &ctx, &mut candidates);
-    system::find(&sys, &ctx, &mut candidates);
+    files::find(fs, seed, &ctx, &mut candidates);
+    links::find(sc, seed, &ctx, &mut candidates);
+    registry::find(reg, &ctx, &mut candidates);
+    registry::find_traces(reg, &ctx, &mut candidates);
+    system::find(sys, &ctx, &mut candidates);
 
     let mut residues: Vec<Residue> =
         candidates.into_iter().filter_map(|c| score::finalize(c, &ctx, &guard)).collect();
@@ -248,6 +270,191 @@ mod tests {
     use super::*;
     use crate::inventory::Origin;
     use crate::uninstall::UninstallRequest;
+
+    // ---- Palier doré : un instantané réel rejoué sur un environnement reconstitué. ----
+    //
+    // L'instantané (`…\snapshots\`) est le seed réel capturé avant désinstallation.
+    // On lui adjoint l'environnement que le programme a laissé derrière lui, monté
+    // en mémoire à travers les quatre joints (`env`), puis on fige le rapport que le
+    // moteur en tire. Aucune machine n'est lue par les finders ; le `Guard` reste
+    // vif mais inerte sur ces résidus tiers (cf. `run_in`). Déterministe, donc
+    // exécuté en CI : le filet de régression de bout en bout du chantier phase 5.
+
+    use crate::registry::{Hive, View};
+    use crate::scan::env::{Fixture, FsFixture, ShortcutFixture, SystemFixture};
+    use crate::uninstall::UninstallSnapshot;
+
+    /// Une ligne stable par résidu — catégorie, type, score, confiance, chemin,
+    /// éventuelle valeur, marque de protection. C'est le rapport figé : l'horodatage
+    /// (dynamique) en est exclu, et l'ordre est celui, déterministe, de `sort`.
+    fn render(report: &ScanReport) -> Vec<String> {
+        report
+            .residues
+            .iter()
+            .map(|r| {
+                let value = r.value_name.as_deref().map(|v| format!("  [{v}]")).unwrap_or_default();
+                let flag = if r.protected.is_some() { "  PROTÉGÉ" } else { "" };
+                format!("{:?}/{:?} {} {:?} {}{value}{flag}", r.category, r.kind, r.score, r.confidence, r.path)
+            })
+            .collect()
+    }
+
+    fn seed_from_json(json: &str) -> ScanSeed {
+        let snapshot: UninstallSnapshot = serde_json::from_str(json).expect("instantané valide");
+        ScanSeed::from_snapshot(&snapshot)
+    }
+
+    fn replay(seed: &ScanSeed, reg: &Fixture, fs: &FsFixture, sc: &ShortcutFixture) -> Vec<String> {
+        let inventory = Inventory { programs: Vec::new(), warnings: Vec::new() };
+        let sys = SystemFixture::new();
+        render(&run_in(seed, &inventory, reg, fs, &sys, sc))
+    }
+
+    const MUICACHE: &str =
+        r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+
+    /// Instantané réel de VLC (NSIS, VideoLAN) capturé le 2026-07-13. Rejoué sur son
+    /// environnement — dossier d'installation en place, entrée Uninstall orpheline,
+    /// App Paths dans les deux vues WOW, sept raccourcis pointant tous dans le dossier
+    /// (trois paliers de nom), deux traces MuiCache. Le flux instantané ajoute le
+    /// signal « déjà relevé » (80) à chaque raccourci capturé — d'où des scores plus
+    /// hauts qu'un simple aperçu.
+    #[test]
+    fn instantane_vlc_fige_en_rapport() {
+        let seed = seed_from_json(VLC_SNAPSHOT);
+        let cu = Hive::CurrentUser;
+        let lm = Hive::LocalMachine;
+
+        let reg = Fixture::new()
+            .key(lm, View::Force64, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\VLC media player")
+            .key(lm, View::Force64, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe")
+            .key(lm, View::Force32, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe")
+            .value(cu, View::Default, MUICACHE, r"C:\program files (x86)\videolan\vlc\vlc.exe.ApplicationCompany", "VideoLAN")
+            .value(cu, View::Default, MUICACHE, r"C:\program files (x86)\videolan\vlc\vlc.exe.FriendlyAppName", "VLC media player");
+
+        let fs = FsFixture::new().dir(r"C:\Program Files (x86)\VideoLAN\VLC");
+
+        let sc = ShortcutFixture::new()
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\Documentation.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\Documentation.url")
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\Release Notes.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\NEWS.txt")
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VideoLAN Website.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\VideoLAN Website.url")
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player - reset preferences and cache files.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe")
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player skinned.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe")
+            .link(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe")
+            .link(r"C:\Users\Public\Desktop\VLC media player.lnk", r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe");
+
+        let expected = [
+            r"Files/Folder 120 TresSur C:\Program Files (x86)\VideoLAN\VLC",
+            r"Registry/RegistryKey 100 TresSur HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\VLC media player",
+            r"Registry/RegistryKey 65 Sur HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe",
+            r"Registry/RegistryKey 65 Sur HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe",
+            r"Shortcuts/Shortcut 240 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player.lnk",
+            r"Shortcuts/Shortcut 240 TresSur C:\Users\Public\Desktop\VLC media player.lnk",
+            r"Shortcuts/Shortcut 200 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player - reset preferences and cache files.lnk",
+            r"Shortcuts/Shortcut 200 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VLC media player skinned.lnk",
+            r"Shortcuts/Shortcut 170 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\Documentation.lnk",
+            r"Shortcuts/Shortcut 170 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\Release Notes.lnk",
+            r"Shortcuts/Shortcut 170 TresSur C:\ProgramData\Microsoft\Windows\Start Menu\Programs\VideoLAN\VideoLAN Website.lnk",
+            r"Traces/RegistryValue 65 Douteux HKEY_CURRENT_USER\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache  [C:\program files (x86)\videolan\vlc\vlc.exe.ApplicationCompany]",
+            r"Traces/RegistryValue 65 Douteux HKEY_CURRENT_USER\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache  [C:\program files (x86)\videolan\vlc\vlc.exe.FriendlyAppName]",
+        ];
+        assert_eq!(replay(&seed, &reg, &fs, &sc).join("\n"), expected.join("\n"));
+    }
+
+    /// Instantané réel de HiToolsDelivery (Hikvision) capturé le 2026-07-13, rejoué
+    /// **après** désinstallation : le dossier d'installation `…\client` a disparu, ne
+    /// laissant que la coquille d'éditeur vide `C:\Program Files\HiToolsDelivery`, le
+    /// dossier de config `%APPDATA%\hitoolsdelivery`, le protocole URL orphelin
+    /// `hitools-delivery://` (dont la commande renvoie dans l'ex-dossier) et deux
+    /// traces MuiCache. Couvre les manques comblés par le corpus réel (associations,
+    /// coquille vide) sur un vrai seed.
+    #[test]
+    fn instantane_hitoolsdelivery_fige_en_rapport() {
+        let seed = seed_from_json(HITOOLS_SNAPSHOT);
+        let cu = Hive::CurrentUser;
+        let cmd = r#""C:\Program Files\HiToolsDelivery\client\HiToolsDelivery.exe" "%1""#;
+
+        let reg = Fixture::new()
+            .value(cu, View::Default, r"Software\Classes\hitools-delivery", "URL Protocol", "")
+            .value(cu, View::Default, r"Software\Classes\hitools-delivery\shell\open\command", "", cmd)
+            .value(cu, View::Default, MUICACHE, r"C:\Program Files\HiToolsDelivery\client\HiToolsDelivery.exe.ApplicationCompany", "Hikvision")
+            .value(cu, View::Default, MUICACHE, r"C:\Program Files\HiToolsDelivery\client\HiToolsDelivery.exe.FriendlyAppName", "HiToolsDelivery");
+
+        // Post-désinstallation : `…\client` retiré, sa coquille d'éditeur et le
+        // dossier de config restent.
+        let fs = FsFixture::new()
+            .var("ProgramFiles", r"C:\Program Files")
+            .var("APPDATA", r"C:\Users\linel\AppData\Roaming")
+            .dir(r"C:\Program Files\HiToolsDelivery")
+            .dir(r"C:\Users\linel\AppData\Roaming\hitoolsdelivery");
+
+        let sc = ShortcutFixture::new();
+
+        let expected = [
+            r"Files/Folder 150 TresSur C:\Program Files\HiToolsDelivery",
+            r"Files/Folder 70 Sur C:\Users\linel\AppData\Roaming\hitoolsdelivery",
+            r"Registry/RegistryKey 160 TresSur HKEY_CURRENT_USER\SOFTWARE\Classes\hitools-delivery",
+            r"Traces/RegistryValue 65 Douteux HKEY_CURRENT_USER\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache  [C:\Program Files\HiToolsDelivery\client\HiToolsDelivery.exe.ApplicationCompany]",
+            r"Traces/RegistryValue 65 Douteux HKEY_CURRENT_USER\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache  [C:\Program Files\HiToolsDelivery\client\HiToolsDelivery.exe.FriendlyAppName]",
+        ];
+        assert_eq!(replay(&seed, &reg, &fs, &sc).join("\n"), expected.join("\n"));
+    }
+
+    const VLC_SNAPSHOT: &str = r#"{
+      "name": "VLC media player",
+      "flatName": "vlcmediaplayer",
+      "publisher": "VideoLAN",
+      "version": "3.0.23",
+      "origin": "exe",
+      "scope": "machine",
+      "installDir": "C:\\Program Files (x86)\\VideoLAN\\VLC",
+      "sizeBytes": null,
+      "installedOn": null,
+      "registryKey": "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VLC media player",
+      "productCode": null,
+      "packageFullName": null,
+      "executables": [
+        "C:\\Program Files (x86)\\VideoLAN\\VLC\\uninstall.exe",
+        "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc-cache-gen.exe",
+        "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe"
+      ],
+      "shortcuts": [
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\Documentation.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\Documentation.url" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\Release Notes.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\NEWS.txt" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\VideoLAN Website.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\VideoLAN Website.url" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\VLC media player - reset preferences and cache files.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\VLC media player skinned.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\VideoLAN\\VLC media player.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe" },
+        { "lnk": "C:\\Users\\Public\\Desktop\\VLC media player.lnk", "target": "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe" }
+      ],
+      "capturedAt": "2026-07-13T02:19:36"
+    }"#;
+
+    const HITOOLS_SNAPSHOT: &str = r#"{
+      "name": "HiToolsDelivery",
+      "flatName": "hitoolsdelivery",
+      "publisher": "Hangzhou Hikvision Digital Technology Co., Ltd.",
+      "version": "2.1.0.6",
+      "origin": "exe",
+      "scope": "machine",
+      "installDir": "C:\\Program Files\\HiToolsDelivery\\client",
+      "sizeBytes": null,
+      "installedOn": null,
+      "registryKey": "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiToolsDelivery",
+      "productCode": null,
+      "packageFullName": null,
+      "executables": [
+        "C:\\Program Files\\HiToolsDelivery\\client\\HiToolsDelivery.exe",
+        "C:\\Program Files\\HiToolsDelivery\\client\\ParamCalibrate.exe",
+        "C:\\Program Files\\HiToolsDelivery\\client\\openssl.exe",
+        "C:\\Program Files\\HiToolsDelivery\\client\\uninst.exe"
+      ],
+      "shortcuts": [
+        { "lnk": "C:\\Users\\linel\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\HiToolsDelivery\\HiToolsDelivery.lnk", "target": "C:\\Program Files\\HiToolsDelivery\\client\\HiToolsDelivery.exe" },
+        { "lnk": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\HiToolsDelivery\\HiToolsDelivery.lnk", "target": "C:\\Program Files\\HiToolsDelivery\\client\\HiToolsDelivery.exe" }
+      ],
+      "capturedAt": "2026-07-13T02:31:51"
+    }"#;
 
     /// Le harnais de la phase 3 : scanner une app encore installée sans la
     /// désinstaller. Le rapport doit au minimum retrouver son dossier

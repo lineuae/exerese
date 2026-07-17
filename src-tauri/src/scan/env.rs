@@ -5,8 +5,9 @@
 //! C'est ce qui rend un scan déterministe et hors-machine — donc figeable comme
 //! filet de régression, et exécutable en CI.
 //!
-//! Le finder de registre est le premier converti (le plus dense en règles) ; les
-//! finders fichiers et objets système suivront le même joint.
+//! Les quatre finders y passent : registre (`Registry`/`RegKey`), fichiers
+//! (`FileSystem`), objets système (`SystemObjects`) et raccourcis (`Shortcuts`).
+//! Chacun a son provider `Live…` en production et son fixture en mémoire.
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -138,8 +139,37 @@ pub struct TaskInfo {
     pub actions: Vec<String>,
 }
 
+// --- Raccourcis -------------------------------------------------------------
+
+/// Les raccourcis (.lnk) résolus des zones couvertes (menu Démarrer, Bureau,
+/// SendTo) et les dossiers directs de menu Démarrer, avec leur vacuité. La
+/// résolution des cibles (COM/IShellLinkW) et le Bureau déplacé par OneDrive
+/// (dossier connu) sont machine-touching : le provider `LiveShortcuts` (avec le
+/// finder `links.rs`, trop lourd pour ce module) rend des cibles déjà résolues ;
+/// le finder pur ne fait que le rapprochement avec le programme visé.
+pub trait Shortcuts {
+    fn resolved(&self) -> Vec<LinkInfo>;
+    fn menu_folders(&self) -> Vec<MenuFolder>;
+}
+
+/// Un raccourci résolu : le chemin du .lnk et la cible vers laquelle il pointe.
+#[derive(Clone)]
+pub struct LinkInfo {
+    pub lnk: PathBuf,
+    pub target: String,
+}
+
+/// Un dossier direct d'une racine de menu Démarrer : le finder ne retient qu'un
+/// dossier **vide** au nom du programme (coquille laissée par le désinstalleur).
+#[derive(Clone)]
+pub struct MenuFolder {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_empty: bool,
+}
+
 #[cfg(test)]
-pub use fixture::{Fixture, FsFixture, SystemFixture};
+pub use fixture::{Fixture, FsFixture, ShortcutFixture, SystemFixture};
 
 #[cfg(test)]
 mod fixture {
@@ -149,7 +179,10 @@ mod fixture {
     //! conservée dans ce que renvoie l'énumération — le finder s'en sert pour
     //! reconstruire un chemin d'affichage fidèle.
 
-    use super::{DirEntry, FileSystem, RegKey, Registry, ServiceInfo, SystemObjects, TaskInfo};
+    use super::{
+        DirEntry, FileSystem, LinkInfo, MenuFolder, RegKey, Registry, ServiceInfo, Shortcuts,
+        SystemObjects, TaskInfo,
+    };
     use crate::registry::{Hive, View};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -407,6 +440,43 @@ mod fixture {
         }
         fn tasks(&self) -> Vec<TaskInfo> {
             self.tasks.clone()
+        }
+    }
+
+    // --- Raccourcis en mémoire ----------------------------------------------
+
+    /// Des raccourcis résolus et des dossiers de menu choisis, que le finder
+    /// rapproche du programme sans toucher à COM ni au disque.
+    #[derive(Default)]
+    pub struct ShortcutFixture {
+        links: Vec<LinkInfo>,
+        folders: Vec<MenuFolder>,
+    }
+
+    impl ShortcutFixture {
+        pub fn new() -> ShortcutFixture {
+            ShortcutFixture::default()
+        }
+
+        pub fn link(mut self, lnk: &str, target: &str) -> ShortcutFixture {
+            self.links.push(LinkInfo { lnk: PathBuf::from(lnk), target: target.to_string() });
+            self
+        }
+
+        /// Un dossier de menu Démarrer, vide ou non ; son nom est le dernier segment.
+        pub fn menu_folder(mut self, path: &str, is_empty: bool) -> ShortcutFixture {
+            let pb = PathBuf::from(path);
+            self.folders.push(MenuFolder { name: leaf(&pb), path: pb, is_empty });
+            self
+        }
+    }
+
+    impl Shortcuts for ShortcutFixture {
+        fn resolved(&self) -> Vec<LinkInfo> {
+            self.links.clone()
+        }
+        fn menu_folders(&self) -> Vec<MenuFolder> {
+            self.folders.clone()
         }
     }
 }
