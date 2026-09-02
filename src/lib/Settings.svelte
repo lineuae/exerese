@@ -51,7 +51,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto border-t border-edge-soft px-[26px] pb-8 pt-1">
+  <div class="min-h-0 flex-1 overflow-y-auto overscroll-none border-t border-edge-soft px-[26px] pb-8 pt-1">
     <div class="max-w-xl">
       <div class="flex items-start justify-between gap-6 border-b border-edge-soft py-[18px]">
         <div class="min-w-0">

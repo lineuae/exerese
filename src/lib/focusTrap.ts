@@ -23,7 +23,9 @@ export function focusTrap(node: HTMLElement) {
       (el) => el.offsetWidth > 0 || el.offsetHeight > 0 || el === document.activeElement,
     );
 
-  (node.querySelector<HTMLElement>("[data-autofocus]") ?? node).focus();
+  // `preventScroll` : entrer dans la surface ne doit jamais faire défiler son
+  // contenu (une cible en pied de panneau, sinon, tire la vue vers le bas).
+  (node.querySelector<HTMLElement>("[data-autofocus]") ?? node).focus({ preventScroll: true });
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== "Tab") return;

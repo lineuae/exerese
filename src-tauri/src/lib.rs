@@ -1,5 +1,6 @@
 mod appdata;
 mod commands;
+mod firstrun;
 mod forced;
 mod inventory;
 mod log;
@@ -70,6 +71,8 @@ pub fn run() {
             commands::open_logs_dir,
             settings::get_settings,
             settings::set_settings,
+            firstrun::trust_pending,
+            firstrun::acknowledge_trust,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au lancement d'exérèse")

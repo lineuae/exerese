@@ -112,7 +112,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto border-t border-edge-soft px-[26px] pb-8 pt-1">
+  <div class="min-h-0 flex-1 overflow-y-auto overscroll-none border-t border-edge-soft px-[26px] pb-8 pt-1">
     {#if phase === "loading"}
       <div class="flex items-center justify-center gap-3 py-20 text-dim">
         <span class="h-2 w-2 rounded-full bg-accent animate-breathe"></span>

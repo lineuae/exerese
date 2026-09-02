@@ -5,12 +5,14 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import {
+    acknowledgeTrust,
     listPrograms,
     loadIcons,
     openRegistryKey,
     scanInstalled,
     scanPath,
     scanSnapshot,
+    trustPending,
   } from "$lib/api";
   import { fold, formatBytes, formatDate } from "$lib/format";
   import { focusTrap } from "$lib/focusTrap";
@@ -19,6 +21,7 @@
   import Uninstall from "$lib/Uninstall.svelte";
   import History from "$lib/History.svelte";
   import Settings from "$lib/Settings.svelte";
+  import FirstRun from "$lib/FirstRun.svelte";
 
   let programs = $state<Program[]>([]);
   let warnings = $state<string[]>([]);
@@ -44,6 +47,8 @@
   let forcedMenu = $state(false);
   let forcedError = $state("");
   let notice = $state("");
+  // Panneau de confiance du tout premier lancement (les garanties + la vérification).
+  let firstRun = $state(false);
 
   const collator = new Intl.Collator("fr", { sensitivity: "base" });
 
@@ -270,8 +275,20 @@
     noticeTimer = setTimeout(() => (notice = ""), 2600);
   }
 
+  // Acquitté une fois, le panneau ne revient plus : on referme aussitôt et on
+  // persiste en arrière-plan — au pire il reparaît au prochain lancement.
+  function dismissFirstRun() {
+    firstRun = false;
+    void acknowledgeTrust().catch(() => {});
+  }
+
   onMount(() => {
     refresh();
+    trustPending()
+      .then((pending) => {
+        if (pending) firstRun = true;
+      })
+      .catch(() => {});
   });
 </script>
 
@@ -398,7 +415,7 @@
         {/each}
 
         <div class="flex min-h-0 flex-1 border-t border-edge-soft">
-          <div class="min-w-0 flex-1 overflow-y-auto">
+          <div class="min-w-0 flex-1 overflow-y-auto overscroll-none">
             {#if phase === "loading"}
               <div class="flex items-center justify-center gap-3 px-7 py-20 text-dim">
                 <span class="h-2 w-2 rounded-full bg-accent animate-breathe"></span>
@@ -501,7 +518,7 @@
           </div>
 
           {#if selected}
-            <aside class="relative w-[392px] shrink-0 overflow-y-auto border-l border-edge bg-surface">
+            <aside class="relative w-[392px] shrink-0 overflow-y-auto overscroll-none border-l border-edge bg-surface">
               <div
                 class="pointer-events-none absolute inset-x-0 top-0 h-40
                        bg-[radial-gradient(90%_100%_at_80%_0%,var(--color-glow-soft),transparent_65%)]"
@@ -704,6 +721,10 @@
       Analyse des résidus de « {scanning} »…
     </div>
   </div>
+{/if}
+
+{#if firstRun}
+  <FirstRun onClose={dismissFirstRun} />
 {/if}
 
 {#snippet railButton(id: "inventory" | "history" | "settings", label: string, icon: Snippet)}

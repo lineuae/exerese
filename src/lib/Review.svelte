@@ -379,7 +379,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto">
+  <div class="min-h-0 flex-1 overflow-y-auto overscroll-none">
     {#if preview}
       <p class="border-b border-edge-soft bg-surface px-[26px] py-2.5 text-dim">
         <span class="text-accent">Aperçu</span> — « {report.target.name} » est encore installé. Ceci

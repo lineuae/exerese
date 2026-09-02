@@ -106,3 +106,13 @@ export function setSettings(settings: Settings): Promise<void> {
 export function openLogsDir(): Promise<void> {
   return invoke("open_logs_dir");
 }
+
+/** Vrai au tout premier lancement, tant que le panneau de confiance n'a pas été vu. */
+export function trustPending(): Promise<boolean> {
+  return invoke("trust_pending");
+}
+
+/** Acquitte le panneau de confiance — il ne reparaîtra plus. */
+export function acknowledgeTrust(): Promise<void> {
+  return invoke("acknowledge_trust");
+}

@@ -69,16 +69,22 @@
 }
 
 html {
+  height: 100%;
   color-scheme: dark;
+  overscroll-behavior: none;
 }
 
 body {
   @apply font-sans text-body text-text antialiased;
+  height: 100%;
+  overflow: hidden;
   /* Champ sombre veillé d'un halo haut — la lampe au-dessus de l'aire opératoire. */
   background:
     radial-gradient(120% 80% at 50% -8%, #101319 0%, var(--color-bg) 46%),
     var(--color-bg);
-  /* Chrome d'app desktop : pas de sélection de texte par défaut, les champs la réactivent. */
+  /* Chrome d'app desktop : pas de sélection de texte par défaut, les champs la réactivent ; la
+   * racine ne défile jamais elle-même — chaque écran porte son propre défilement interne, sinon
+   * la molette remonte jusqu'ici et Chromium étire la vue (rebond élastique) au lieu de rester net. */
   user-select: none;
   cursor: default;
 }
