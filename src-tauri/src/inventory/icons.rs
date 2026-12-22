@@ -119,7 +119,7 @@ unsafe fn read_bgra(info: &ICONINFO) -> Option<(i32, i32, Vec<u8>)> {
             return None;
         }
 
-        if bgra.chunks_exact(4).all(|px| px[3] == 0) {
+        if bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
             let mut mask_bi = BITMAPINFO { bmiHeader: bi.bmiHeader, ..Default::default() };
             let mut mask = vec![0u8; bgra.len()];
             let ok = GetDIBits(
@@ -131,7 +131,7 @@ unsafe fn read_bgra(info: &ICONINFO) -> Option<(i32, i32, Vec<u8>)> {
                 &mut mask_bi,
                 DIB_RGB_COLORS,
             );
-            for (px, m) in bgra.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            for (px, m) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
                 px[3] = if ok != 0 && m[0] != 0 { 0 } else { 255 };
             }
         }

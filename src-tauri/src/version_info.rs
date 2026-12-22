@@ -59,7 +59,7 @@ fn translations(block: &[u8]) -> Vec<(u16, u16)> {
     };
     if ok.as_bool() && !ptr.is_null() {
         let table = unsafe { std::slice::from_raw_parts(ptr as *const u16, len as usize / 2) };
-        for pair in table.chunks_exact(2) {
+        for pair in table.as_chunks::<2>().0 {
             langs.push((pair[0], pair[1]));
         }
     }
